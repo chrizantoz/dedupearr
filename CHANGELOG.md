@@ -8,6 +8,7 @@ All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 - Fixed (#39): with sign-in on, Auditarr could no longer read the daily summary, so the shared phone message said "no answer this morning". Set `DIGEST_KEY` on the container and the same text as **Dedupearr key** in Auditarr: the key opens `/api/digest` and nothing else, and a key under 16 characters counts as not set.
 - Fixed (#34): `CLIENT_PATH_MAP` and `AUDITARR_PATH_MAP` rewrote any path that started with the same letters (`/downloads=…` also changed `/downloads2/…`). They now match whole folder names, like the Plex map.
 - Fixed (#37): the Setup tab now shows what Auditarr said on the last scan.
+- Fixed: the nightly page bot marked the container unhealthy when the only files the seeding rule frees were undecided downloads. The headline never counts those, so the bot now asks for "can go right now" on the same rows the app counts.
 - Housekeeping (#35, #36): the repo no longer carries a link to a folder on a developer's machine, and every test removes its temporary folder when it ends. A lint checks both.
 
 - New, a Plex reader (P2.5): with Plex's address and token set (`PLEX_URL`, `PLEX_TOKEN`, on the container or on the Setup tab), Dedupearr asks Plex each night which folders its film and show libraries look in and which files it has indexed, and names the library files Plex cannot show. Two new verdicts, neither of them waste and neither with a fix button:

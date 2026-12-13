@@ -98,7 +98,10 @@ process.on("unhandledRejection", e => errors.push("unhandled: " + String(e && e.
   if (withClient.length) check("every row with a client state shows it under the sentence", withClient.filter(i => d.getElementById("r-" + i.path.replace(/[^a-z0-9]/gi, "-"))).every(i => d.getElementById("r-" + i.path.replace(/[^a-z0-9]/gi, "-")).textContent.includes(i.client_text)), withClient.length);
   const drawn = items.slice(0, 500).filter(i => i.removable && i.needs_you).length;   // the page draws the first 500 items in the data's order
   check("'can go now' chips = rows the seeding rule frees", $$("#rows .chip").filter(c => c.textContent === "can go now").length === drawn, `${$$("#rows .chip").filter(c => c.textContent === "can go now").length} vs ${drawn}`);
-  if (canGo.length) check("the lead says how much can go right now", /can go right now/.test($("#lead").textContent), $("#lead").textContent.slice(0, 160));
+  // 2026-12-13: the lead counts wasted bytes only, and never undecided downloads, so the check asks for the sentence on the same rows the app counts
+  //             (the live library had two removable undecided downloads and nothing else, and the old check failed for five nights' health)
+  const leadGo = canGo.filter(i => i.code !== "DOWNLOAD_UNMATCHED" && i.wasted > 0);
+  if (items.some(i => i.clients_known)) check("the lead says how much can go right now, exactly when something counted can", /can go right now/.test($("#lead").textContent) === (leadGo.length > 0), $("#lead").textContent.slice(0, 160));
   // 2026-11-13: a fixable kind of row without a button says why (still seeding, and when it can go), so a missing button never looks broken
   const waiting = items.slice(0, 500).filter(i => i.wait);
   check("every row still seeding says when it can go, where the button would be", waiting.every(i => { const r = d.getElementById("r-" + i.path.replace(/[^a-z0-9]/gi, "-")); return r && !r.querySelector("button[data-fix]") && r.querySelector(".chip.wait") && r.querySelector(".chip.wait").textContent === i.wait; }), waiting.map(i => i.wait).join(" | "));
