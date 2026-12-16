@@ -710,13 +710,14 @@ def db():
     CREATE TABLE IF NOT EXISTS action(ts REAL, mode TEXT, kind TEXT, path TEXT, detail TEXT, result TEXT, undo TEXT);
     CREATE TABLE IF NOT EXISTS held(id INTEGER PRIMARY KEY AUTOINCREMENT, orig TEXT, held TEXT, size INTEGER, dev INTEGER, ino INTEGER, at REAL, kind TEXT, why TEXT,
         restored REAL, purged REAL, note TEXT);
+    CREATE TABLE IF NOT EXISTS merged(path TEXT PRIMARY KEY, twin TEXT, dev INTEGER, ino INTEGER, at REAL, held_id INTEGER);
     """)
     if "arrived" not in {r[1] for r in c.execute("PRAGMA table_info(file)")}: c.execute("ALTER TABLE file ADD COLUMN arrived REAL")   # #48: when the file got to where it is
     hcols = {r[1] for r in c.execute("PRAGMA table_info(held)")}
     if "link_ino" not in hcols: c.execute("ALTER TABLE held ADD COLUMN link_ino INTEGER")   # P3.3: the hardlink a relink left at the old place
     if "state" not in hcols: c.execute("ALTER TABLE held ADD COLUMN state TEXT")   # #47: 'moving' while a move is under way (written before the file moves), 'lost' when a cut-short move found the file at neither place; NULL = done
     cols = {r[1] for r in c.execute("PRAGMA table_info(verdict)")}
-    for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT")):   # holders: #44, unknown: #43
+    for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT"), ("split", "TEXT")):   # holders: #44, unknown: #43, split: #49
         if col not in cols: c.execute(f"ALTER TABLE verdict ADD COLUMN {col} {typ}")
     return c
 
@@ -1016,15 +1017,18 @@ def judge(c, now, ctx=None):
             verdicts[r["path"]] = ("BIN_OLD" if old else "BIN_RECENT", "recycle", r["size"], r["size"] if old else 0, None, f"in the bin for {days} days (counted from when it got there, not from the file's own date), rule is {RECYCLE_DAYS}")
         else: verdicts[r["path"]] = ("OTHER", "other", r["size"], 0, None, "folder name gives no hint whether this is library, downloads or a recycle bin; add it to LIBRARY_DIRS, DOWNLOAD_DIRS or RECYCLE_DIRS")
     # write back, keeping first_seen
-    seen = set(verdicts)
+    seen = set(verdicts); merged = {r["path"]: dict(r) for r in c.execute("SELECT * FROM merged")}
     for path, (code, kind, size, wasted, twin, ev) in verdicts.items():
         ci, rem, hs, unk = extra.get(path, (None, True, [], [])); cat = category_of(path, ctx, twin if code in TWIN_IS_EVIDENCE else None, ci, imports.get(path))
-        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr,holders,unknown) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        sp = merged.get(path) if code == "DUPLICATE_COPY" else None; sp = sp if sp and sp["twin"] == twin else None   # #49: a pair Dedupearr merged that is two files again
+        if sp: ev += f"; Dedupearr merged this pair on {datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d} (one file, inode {sp['ino']}), and it is two files again"
+        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr,holders,unknown,split) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                      ON CONFLICT(path) DO UPDATE SET code=excluded.code,title=excluded.title,kind=excluded.kind,size=excluded.size,wasted=excluded.wasted,
                      twin=excluded.twin,evidence=excluded.evidence,last_seen=excluded.last_seen,client=excluded.client,removable=excluded.removable,category=excluded.category,queue=excluded.queue,auditarr=excluded.auditarr,
-                     holders=excluded.holders,unknown=excluded.unknown""",
+                     holders=excluded.holders,unknown=excluded.unknown,split=excluded.split""",
                   (path, code, friendly_title(path), kind, size, wasted, twin, ev, now, now, json.dumps(ci) if ci else None, 1 if rem else 0, cat, json.dumps(extra_q[path]) if path in extra_q else None, json.dumps(extra_a[path]) if path in extra_a else None,
-                   json.dumps(hs) if len(hs) > 1 else None, json.dumps({"why": "; ".join(w for w, _ in unk), "short": unk[0][1] + (" and more" if len(unk) > 1 else "")}) if unk else None))
+                   json.dumps(hs) if len(hs) > 1 else None, json.dumps({"why": "; ".join(w for w, _ in unk), "short": unk[0][1] + (" and more" if len(unk) > 1 else "")}) if unk else None,
+                   json.dumps({"at": sp["at"], "ino": sp["ino"]}) if sp else None))
     for r in c.execute("SELECT path FROM verdict").fetchall():
         if r["path"] not in seen: c.execute("DELETE FROM verdict WHERE path=?", (r["path"],))
     c.commit()
@@ -1071,6 +1075,10 @@ def holders_sentence(hs, unk=None):
     more = f"{others} other torrent{'s' if others != 1 else ''} share{'' if others != 1 else 's'} this file (cross-seeding)"
     if all(seeding_done(h) for h in hs): return seed_sentence(ci, can_go=False) + f" {more} and {'are' if others != 1 else 'is'} past your rule too, so it can go now."
     return seed_sentence(ci) + f" {more}; it can go only once every one of them is past your rule."
+def split_sentence(sp):
+    """#49: a pair Dedupearr merged into one file that is two files again (a disk balancer, or a mover that copies instead of moving)."""
+    when = f"{datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d}" if isinstance(sp, dict) and isinstance(sp.get("at"), (int, float)) else "an earlier day"
+    return f"Merged on {when}, came apart again - something on the server copies files between disks; merging again won't stick until that stops."
 def sentence(v):
     code, size, twin = v["code"], human(v["size"]), v.get("twin")
     t = friendly_title(twin) if twin else ""
@@ -1098,7 +1106,7 @@ def sentence(v):
         return ("In a folder Plex looks in, but Plex does not show this file. " + (f"The name says it is {xk}, which Plex does not list on its own, so that is expected. " if xk else "Usually Plex cannot match the name, or has not scanned since the file arrived. ")
                 + "Rename it the way Plex expects, or run a library scan in Plex; once Plex lists it, this note goes away. No space is wasted.")
     if code == "LIBRARY_TWIN": return f"Two names inside the library share one file ({t} is the other). No space wasted."
-    if code == "DUPLICATE_COPY": return f"Stored twice: the library file {t} and this download are two separate files with identical content. Making them one file again would free {size}.{tail}"
+    if code == "DUPLICATE_COPY": return f"Stored twice: the library file {t} and this download are two separate files with identical content. Making them one file again would free {size}." + ((" " + split_sentence(sp)) if (sp := _j(v, "split")) else "") + tail
     if code == "DUPLICATE_HEADER": return f"Stored twice: the library file {t} and this download are the same video, except the first part of the file differs. That usually means a tag or title was edited on one copy (Auditarr does this when it fixes audio languages). Relinking would not be safe, because the torrent would put the old header back; once seeding is done the download can go. {size} to get back.{tail}"
     if code == "LOOKALIKE": return f"Same size as {t} but different content, so not a duplicate. Worth a look if you expected one copy."
     if code == "DOWNLOAD_UNMATCHED" and is_usenet(ci) and ci.get("finished"):
@@ -1130,7 +1138,7 @@ def plan_fix(v):
     if kind == "remove" and len({_hid(h) for h in hs}) > 1: return None, [shared_sentence(hs)], 0   # #44: removing one torrent would leave the other without its file
     if kind == "remove" and no_remove_call(ci): return None, [no_remove_sentence(ci)], 0   # P2.3: a torrent this app cannot remove keeps its file where the client expects it
     hold = f"{HOLDING_DIR}/{os.path.basename(v['path'])}"
-    if kind == "relink": steps = ["Compare both files byte for byte right before the change (a big file takes a few minutes).", f"Move this copy into the holding bin at {hold} (nothing is deleted).", f"Create a hardlink from the library file {friendly_title(v['twin'] or '')} at this download's name, so the client keeps seeding the same bytes.",
+    if kind == "relink": steps = ([split_sentence(_j(v, "split"))] if _j(v, "split") else []) + ["Compare both files byte for byte right before the change (a big file takes a few minutes).", f"Move this copy into the holding bin at {hold} (nothing is deleted).", f"Create a hardlink from the library file {friendly_title(v['twin'] or '')} at this download's name, so the client keeps seeding the same bytes.",
                                  "Confirm both names are now one file; if anything fails, put the copy back.", f"Keep the moved copy for {HOLD_DAYS} days, then delete it, unless you press Undo."]
     elif kind == "remove": steps = ([f"Ask {ci['client']} once more whether the torrent '{ci['name']}' is still past your seeding rule, then remove it there without deleting its files." if ci and not is_usenet(ci) else (f"It came from usenet and nothing seeds it; {ci['client']}'s history is left as it is." if ci else "No client holds this file, so there is nothing to tell a client.")]
                                     + [f"Move the file into the holding bin at {hold} (nothing is deleted).", f"Keep it for {HOLD_DAYS} days, then delete it, unless you press Undo."])
@@ -1334,7 +1342,7 @@ def _restore_held(c, hid):
             return 409, {"error": "something new already sits at its old place, so nothing was moved; move that away first"}
     try: os.makedirs(os.path.dirname(r["orig"]), exist_ok=True); os.rename(r["held"], r["orig"])
     except OSError as e: return (409, {"error": READ_ONLY_NOTE}) if e.errno in (30, 13, 1) else (500, {"error": f"putting it back failed, nothing was changed: {e.strerror or e}"})
-    c.execute("UPDATE held SET restored=? WHERE id=?", (time.time(), hid)); c.commit(); tidy_holding(os.path.dirname(r["held"]))
+    c.execute("UPDATE held SET restored=? WHERE id=?", (time.time(), hid)); c.execute("DELETE FROM merged WHERE held_id=?", (hid,)); c.commit(); tidy_holding(os.path.dirname(r["held"]))   # #49: undone on purpose is not 'came apart'
     record_action(c, "on", "undo", r["orig"], f"put back from the holding bin (held {datetime.datetime.fromtimestamp(r['at']):%Y-%m-%d %H:%M})", "back in its old place; the next scan judges it again")
     return 200, {"ok": True, "note": "Put back in its old place. The next scan judges it again."}
 def tidy_holding(d):
@@ -1542,7 +1550,8 @@ def _relink_fix(c, v, steps, now=None, tick=None, fresh=None):
         back, _ = restore_held(c, obj["held_id"]); msg = "After linking, the two names were not one file."
         record_action(c, "on", "relink", path, msg, "the copy was put back; nothing was changed" if back == 200 else "the copy waits in the holding bin, Put back returns it")
         return 500, {"error": msg + (" The copy is back in its place; nothing was changed." if back == 200 else " The copy waits in the holding bin; Put back (Actions tab) returns it.")}
-    c.execute("UPDATE held SET note=? WHERE id=?", ("its old name now points at the library file; Put back swaps this copy back in", obj["held_id"])); c.commit()
+    c.execute("UPDATE held SET note=? WHERE id=?", ("its old name now points at the library file; Put back swaps this copy back in", obj["held_id"]))
+    c.execute("INSERT OR REPLACE INTO merged(path,twin,dev,ino,at,held_id) VALUES(?,?,?,?,?,?)", (path, twin, b.st_dev, b.st_ino, now or time.time(), obj["held_id"])); c.commit()   # #49: so a split shows later
     record_action(c, "on", "relink", path, f"linked to the library file {twin}", "done; both names are one file, the old copy waits in the holding bin")
     obj["note"] = "Done: the download's name now points at the library file, so both are one file" + (f" and {ci['client']} keeps seeding it" if ci and not is_usenet(ci) else "") + f". The old copy waits in the holding bin; {obj['frees_h']} comes back after {HOLD_DAYS} days, and Put back (Actions tab) undoes it until then."
     return 200, obj
@@ -1630,6 +1639,7 @@ def ui_fix_all(c, paths):
         r = dict(r); ci = _j(r, "client"); unk = _j(r, "unknown") if r.get("kind") == "download" else None
         if path in ignored: skipped.append({"path": path, "error": "you chose to ignore this file"}); continue
         if unk: skipped.append({"path": path, "error": unknown_sentence(unk, bool(ci))}); continue
+        if _j(r, "split") and r.get("code") == "DUPLICATE_COPY": skipped.append({"path": path, "error": "it was merged before and came apart again, so it only goes from its own row"}); continue   # #49
         if not in_bulk(FIXABLE.get(r["code"]), ci, unk): skipped.append({"path": path, "error": "this one is not a plain move to the holding bin; use the button on its own row"}); continue
         if r.get("kind") == "download" and fresh is None:   # #43: every client asked once, live, for the whole list
             try: fresh = ask_clients_now()
@@ -1662,11 +1672,12 @@ def state(c):
         hs = _j(v, "holders"); hs = [h for h in hs if isinstance(h, dict)] if isinstance(hs, list) else []; v["holders"] = hs or None; n_tor = len({_hid(h) for h in hs})
         unk = _j(v, "unknown") if v["kind"] == "download" else None; unk = unk if isinstance(unk, dict) else None; v["unknown"] = unk   # #43: why nobody can say whether it is free
         v["client_text"] = (client_text(ci) + (f" · and {n_tor - 1} other torrent{'s' if n_tor > 2 else ''} on the same file" if n_tor > 1 else "")) if ci else client_text(None) if (v["kind"] == "download" and known and not unk) else ""
-        v["removable"] = bool(v.get("removable")) and v["needs_you"] and not unk
+        sp = _j(v, "split") if v["code"] == "DUPLICATE_COPY" else None; v["split"] = sp if isinstance(sp, dict) else None   # #49: merged before, came apart again
+        v["removable"] = bool(v.get("removable")) and v["needs_you"] and not unk and not v["split"]   # never in 'can go right now': merging again won't stick
         v["category"] = v.get("category") if v.get("category") in CAT_LABEL else "other"; v["category_label"] = CAT_LABEL[v["category"]]
         v["fixable"] = v["code"] in FIXABLE and v["needs_you"] and not unk and (v["code"] in ("ORPHAN", "BIN_OLD") or v["removable"] or (v["code"] == "DUPLICATE_COPY" and (not ci or bool(ci.get("finished")))))
         v["fix_kind"] = FIXABLE.get(v["code"]) if v["fixable"] else ""
-        v["bulk"] = bool(v["fixable"] and in_bulk(v["fix_kind"], ci, unk))   # may go with 'Move all shown'
+        v["bulk"] = bool(v["fixable"] and in_bulk(v["fix_kind"], ci, unk)) and not v["split"]   # may go with 'Move all shown'
         v["wait"] = seed_wait(v.get("client") if isinstance(v.get("client"), dict) else None) if v["needs_you"] and not v["fixable"] and v["code"] in FIXABLE else ""   # why there is no button yet
         if unk and v["needs_you"] and v["code"] in FIXABLE: v["wait"] = f"Not known yet · {str(unk.get('short') or 'a client was not heard from')[:80]}"
         if v["fix_kind"] == "remove" and no_remove_call(ci): v["fixable"] = False; v["fix_kind"] = ""; v["bulk"] = False; v["wait"] = f"Remove it in {ci['client']} first (keep its files)"
@@ -1730,6 +1741,8 @@ def about(c):
     health.append({"level": "warn", "text": f"{len(errs)} error{'s' if len(errs) != 1 else ''} in the last 24 hours; the newest: {errs[-1]['text'][:120]}"} if errs else {"level": "ok", "text": "No errors in the last 24 hours."})
     for name, st_ in sorted(client_status().items()): health.append({"level": "ok" if st_["ok"] and not st_.get("warn") else "warn", "text": f"{name}: {st_['note']}" if st_["ok"] else f"{name} answered, but {st_['note']}" if st_.get("answered") else f"{name} could not be read: {st_['note']}"})
     if (unk := clients_unknown()): health.append({"level": "warn", "text": "No file in the download folders is called free, and none of them is offered for a fix, until a scan hears from every download client: " + "; ".join(w for w, _ in unk) + "."})   # #43
+    if (n_split := c.execute("SELECT COUNT(*) FROM verdict WHERE split IS NOT NULL AND code='DUPLICATE_COPY'").fetchone()[0]):   # #49
+        health.append({"level": "warn", "text": f"{n_split} download{'s' if n_split != 1 else ''} that Dedupearr merged with the library file came apart again: something on the server copies files between disks (a disk balancer, or a mover that copies instead of moving). Merging again won't stick until that stops, so {'they are' if n_split != 1 else 'it is'} left out of 'can go right now'."})
     au = auditarr_status()
     if au: health.append({"level": "ok", "text": f"Auditarr: {au['note']}; its trash is left alone."} if au["ok"] else {"level": "warn", "text": f"Auditarr could not be read: {au['note']}. Files it changed are explained less precisely until it answers."})
     px = plex_status()
@@ -1758,7 +1771,7 @@ def digest(c, now=None, hours=26):
     """The morning message as data: title, lines, text. Reads only; never changes anything."""
     now = now or time.time(); since = now - hours * 3600; s = state(c); last = s["last_run"]
     needs = [v for v in s["items"] if v["needs_you"]]; back = s["reclaim_bytes"]; lines = []; trouble = []
-    can_go = sum(v["wasted"] for v in needs if v["fixable"] and v["code"] in RECLAIM)   # the part of "to get back" that has a fix button today
+    can_go = sum(v["wasted"] for v in needs if v["fixable"] and v["code"] in RECLAIM and not v.get("split"))   # the part of "to get back" that has a fix button today; a merge that came apart again (#49) won't stick
     if not last: lines.append("No scan has run yet.")
     elif not needs: lines.append("Needs you: nothing")
     else:

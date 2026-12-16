@@ -86,4 +86,12 @@ check("classify: recycle wins over library", d.classify("/data/media/.trash/tv/x
 check("classify: downloads", d.classify("/data/torrents/movies/x.mkv") == "download" and d.classify("/mnt/user/downloads/complete/x.mkv") == "download")
 check("classify: library", d.classify("/data/media/movies/x.mkv") == "library" and d.classify("/data/tv/Show/x.mkv") == "library")
 check("classify: unknown", d.classify("/data/stuff/x.mkv") == "other")
+# #49: a pair Dedupearr merged that came apart again: the row and the plan say it in plain words
+import json  # noqa: E402
+vsp = {"code": "DUPLICATE_COPY", "path": "/data/torrents/tv/Show.S01E01.mkv", "size": 4_200_000_000, "twin": "/data/media/tv/Show/Show - S01E01.mkv", "kind": "download", "split": json.dumps({"at": time.time(), "ino": 12345})}
+s_ = d.sentence(vsp); steps = d.plan_fix(vsp)[1]
+check("a merge that came apart again: the row says when, what happened and that merging again won't stick, without codes, paths or inode numbers",
+      "Merged on " in s_ and "came apart again" in s_ and "won't stick" in s_ and s_.endswith(".") and not CODE.search(s_) and "/data/" not in s_ and "12345" not in s_, s_)
+check("... and the plan says it before the steps, as a full sentence", "came apart again" in steps[0] and steps[0].endswith(".") and not CODE.search(steps[0]) and len(steps) > 1, steps)
+check("... a missing date still reads as words", "an earlier day" in d.split_sentence({}) and "an earlier day" in d.split_sentence(None))
 bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

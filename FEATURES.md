@@ -21,6 +21,7 @@ The left column is the internal code (handy when searching the code or the API);
 | LIBRARY_ONLY | one copy, in the library | 0 |
 | LIBRARY_TWIN | two names inside the library share one file | 0 |
 | DUPLICATE_COPY | library file and download are two files with identical content (checksums match) | the file's size |
+| DUPLICATE_COPY, merged before | a pair Dedupearr relinked that is two files again (something copies files between disks); the row says when it was merged, About counts them, and it is left out of "can go right now", the morning message's figure and bulk; its own button still works | the file's size |
 | DUPLICATE_HEADER | same, except the first megabyte: a tag or title was edited in place on one copy; never to be relinked | the file's size |
 | LOOKALIKE | same size as a library file, different content | 0 |
 | DOWNLOAD_UNMATCHED | no library file has the same content; phase 2 asks the client whether it is a leftover, an orphan or still seeding | the file's size, counted as "to decide" |

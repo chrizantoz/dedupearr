@@ -1,6 +1,6 @@
 """Phase 3 gate: a 'fix' in dry run must leave the disk and the clients exactly as they were, every fixable row must have a plan in plain words,
 a fix never runs during a scan, and every attempt is written to the actions log. Run: python tests/fixes.py   Exit 1 on failure."""
-import os, sys, json, time, tempfile, socket, hashlib, atexit, shutil
+import os, sys, json, time, tempfile, socket, hashlib, atexit, shutil, datetime
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT); sys.path.insert(0, os.path.dirname(__file__))
 TMP = tempfile.mkdtemp(prefix="dedupearr-fix-"); DATA = os.path.join(TMP, "data")
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the fake disk goes when the test ends, pass or fail (#36)
@@ -375,5 +375,28 @@ def lnk_fail(a, b):
 d.scan(now=now); os.link = lnk_fail; code, obj = d.ui_fix(c, RL); os.link = _lnk
 check("relink: the library's spare name cannot be made after the copy got its name in the bin: that name goes again, no record, nothing changed",
       code == 500 and "back in its place" in obj["error"] and pending(RL) == [] and os.lstat(RL).st_ino == ino_c and os.lstat(RL).st_nlink == 1 and in_bin(os.path.basename(RL)) == [], (code, obj))
+d.FIX_MODE = "dryrun"
+# ---- #49 (2026-12-16): a pair Dedupearr merged that something copies apart again (a disk balancer moving library folders between disks).
+# The row says so in plain words; it never counts in 'can go right now', the morning message or 'Move all'; its own button still works
+d.FIX_MODE = "on"; SP = fake_disk.blob(os.path.join(TV, "Split.Show.S01E01.1080p-GRP.mkv"), 3, "split-show"); SPL = fake_disk.blob(os.path.join(DATA, "media", "tv", "Split Show", "Season 01", "Split Show - S01E01.mkv"), 3, "split-show")
+def sp_row(): S_ = d.state(c); return S_, next((i for i in S_["items"] if i["path"] == SP), None)
+d.scan(now=now); S0, v0 = sp_row(); dg0 = d.digest(c)["now_bytes"]; sz = os.lstat(SP).st_size
+check("split: before any merge, an identical download nobody holds is a relink that can go right now, no warning", v0 and v0["code"] == "DUPLICATE_COPY" and v0["fix_kind"] == "relink" and v0["removable"] and not v0["split"] and "came apart" not in v0["plain"], v0)
+code, obj = d.ui_fix(c, SP); mg = c.execute("SELECT * FROM merged WHERE path=?", (SP,)).fetchone()
+check("split: a relink writes down the pair it merged, with the day and the library file's inode", code == 200 and mg and mg["twin"] == SPL and mg["ino"] == os.lstat(SPL).st_ino and mg["held_id"] == obj["held_id"], (code, obj, mg and dict(mg)))
+d.scan(now=now); check("split: while the pair stays one file, nothing is said", row(SP)["code"] == "LINKED_SEED" and not any("came apart" in h["text"] for h in d.about(c)["health"]))
+tmp = SP + ".balancer"; shutil.copyfile(SPL, tmp); os.replace(tmp, SP); ino_split = os.lstat(SP).st_ino   # what the disk balancer does: the name now points at a separate copy
+d.scan(now=now); S1, v1 = sp_row(); day = datetime.datetime.fromtimestamp(mg["at"]).strftime("%Y-%m-%d")
+check("split: the row says when it was merged and that it came apart again, in plain words", v1["code"] == "DUPLICATE_COPY" and v1["split"] and f"Merged on {day}, came apart again" in v1["plain"] and "copies files between disks" in v1["plain"] and "won't stick" in v1["plain"] and day in v1["evidence"], v1["plain"])
+check("split: it never counts in 'can go right now' and has no 'can go now' chip", not v1["removable"] and S1["now_bytes"] == S0["now_bytes"] - sz, (S0["now_bytes"], S1["now_bytes"], sz))
+check("split: the morning message's 'can go right now' leaves it out too", d.digest(c)["now_bytes"] == dg0 - sz, (dg0, d.digest(c)["now_bytes"]))
+check("split: it never rides along with 'Move all shown', and says why", not v1["bulk"] and (lambda r: r[1]["done"] == 0 and "came apart again" in r[1]["skipped"][0]["error"])(d.ui_fix_all(c, [SP])) and os.lstat(SP).st_ino == ino_split)
+check("split: About names it once, as a warning", any(h["level"] == "warn" and "came apart again" in h["text"] and "1 download " in h["text"] for h in d.about(c)["health"]))
+check("split: the plan says it first, and its own button still works (not a hard refusal)", v1["fixable"] and v1["fix_kind"] == "relink" and "came apart again" in d.plan_fix(dict(c.execute("SELECT * FROM verdict WHERE path=?", (SP,)).fetchone()))[1][0])
+vsp = dict(c.execute("SELECT * FROM verdict WHERE path=?", (SP,)).fetchone()); code, obj = d.relink_fix(c, vsp, d.plan_fix(vsp)[1], now=time.time() + 86400)   # a day later: today's slot in the holding bin still holds the first merge's copy
+mg2 = c.execute("SELECT * FROM merged WHERE path=?", (SP,)).fetchone(); d.scan(now=now)
+check("split: merged again from its row: one file again, the record is the new merge, and the warning is gone", code == 200 and os.lstat(SP).st_ino == os.lstat(SPL).st_ino and mg2["held_id"] == obj["held_id"] and row(SP)["code"] == "LINKED_SEED" and not any("came apart" in h["text"] for h in d.about(c)["health"]), (code, obj))
+code, obj = d.restore_held(c, obj["held_id"]); d.scan(now=now); S2, v2 = sp_row()
+check("split: Put back undoes the merge on purpose, so the pair is not called 'came apart' afterwards", code == 200 and os.lstat(SP).st_ino == ino_split and c.execute("SELECT 1 FROM merged WHERE path=?", (SP,)).fetchone() is None and v2["code"] == "DUPLICATE_COPY" and not v2["split"] and "came apart" not in v2["plain"] and v2["removable"], (code, v2 and v2["plain"]))
 d.FIX_MODE = "dryrun"
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)
