@@ -670,25 +670,46 @@ def friendly_title(path):
     name = re.sub(r"\s*-\s*$", "", name)
     return re.sub(r"\s{2,}", " ", name) or os.path.basename(path)
 
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 def title_key(path):
     """A loose identity for 'same title': normalised words before the year (movies) or before SxxEyy (episodes), plus that year or episode.
-    'Scary.Movie.2026.1080p.BluRay.x264-EniaHD.mkv' and 'Scary Movie (2026) {tmdb-1273221} - {edition-Theatrical Cut} [Bluray-1080p]-playHD.mkv' -> 'scary movie 2026'."""
+    'Scary.Movie.2026.1080p.BluRay.x264-EniaHD.mkv' and 'Scary Movie (2026) {tmdb-1273221} - {edition-Theatrical Cut} [Bluray-1080p]-playHD.mkv' -> 'scary movie 2026'.
+    An episode's words leave the year out, so 'Bleach (2004) - S17E46' and 'Bleach.S17E46' are one show; the years it named ride along after
+    an '@' ('bleach s17e46@2004') for same_title to compare. Episode numbers are written whole and alike: S1E4 and S01E04 are 's01e04'.
+    None when the name has no year and no episode, or nothing before them to know the title by."""
     name = os.path.splitext(os.path.basename(path))[0]
-    norm = lambda t: " ".join(re.sub(r"\b(19|20)\d\d\b", " ", re.sub(r"[^a-z0-9]+", " ", t.lower())).split())   # the year is dropped from an episode's title part: 'Bleach (2004) - S17E46' and 'Bleach.S17E46' are one show
-    m = re.search(r"\b(s\d{1,2})[ ._-]?(e\d{1,3})\b", name, re.I)
-    if m: return norm(name[:m.start()]) + " " + m.group(1).lower() + m.group(2).lower()
-    m = re.search(r"(?<![a-z])(e\d{2,3})\b", name, re.I)   # anime style '- E04'
-    if m: return norm(name[:m.start()]) + " e?" + m.group(1).lower()[1:]
-    m = re.search(r"\b(19\d\d|20\d\d)\b", name)
-    if m and m.start() > 0: return norm(name[:m.start()]) + " " + m.group(1)   # a movie keeps its year: Heat 1995 is not Heat 2024
+    words = lambda t: re.sub(r"[^a-z0-9]+", " ", t.lower())
+    norm = lambda t: " ".join(_YEAR.sub(" ", words(t)).split())
+    m = re.search(r"\bs(\d{1,2})[ ._-]?e(\d{1,3})\b", name, re.I); ep = m and f"s{int(m.group(1)):02d}e{int(m.group(2)):02d}"
+    if not m:
+        m = re.search(r"(?<![a-z])e(\d{2,3})\b", name, re.I); ep = m and f"e?{int(m.group(1)):02d}"   # anime style '- E04': a number without a season
+    if m:
+        t = name[:m.start()]; years = ",".join(sorted(set(_YEAR.findall(words(t)))))
+        if not norm(t) and not years: return None   # 'S01E01.mkv' alone names no show; the folder may (judge asks it next)
+        return norm(t) + " " + ep + ("@" + years if years else "")
+    m = _YEAR.search(name)
+    if m and m.start() > 0 and norm(name[:m.start()]): return norm(name[:m.start()]) + " " + m.group(0)   # a movie keeps its year: Heat 1995 is not Heat 2024
     return None
 
+def _episode(ident):
+    """'s01e04' -> (1, 4); 'e?04' (no season) -> (None, 4); a film's year -> None."""
+    m = re.fullmatch(r"s(\d+)e(\d+)|e\?(\d+)", ident)
+    return None if not m else (int(m.group(1)), int(m.group(2))) if m.group(1) else (None, int(m.group(3)))
 def same_title(a, b):
+    """Do two title keys name one film or one episode? The same words, then the same year (a film) or the same episode. When both names of an
+    episode carry the show's year, the years must agree: Doctor Who 1963 is not Doctor Who 2005, though 'Bleach.S17E46' (no year) is still
+    'Bleach (2004) - S17E46'. Episode numbers are compared whole, never by their last digits, and a number without a season ('E04', anime)
+    stands for season 1 only: it is S01E04, never S01E104 or S05E04 (2026-12-16: both matched, and the verdict offers to remove the download)."""
     if not a or not b: return False
     if a == b: return True
-    ta, ea = a.rsplit(" ", 1); tb, eb = b.rsplit(" ", 1)
+    ta, ia = a.rsplit(" ", 1); tb, ib = b.rsplit(" ", 1)
     if ta != tb: return False
-    return ea.startswith("e?") and eb.endswith(ea[2:]) or eb.startswith("e?") and ea.endswith(eb[2:])   # 'E04' without a season matches S01E04
+    ea, _, ya = ia.partition("@"); eb, _, yb = ib.partition("@")
+    if ya and yb and not set(ya.split(",")) & set(yb.split(",")): return False   # both name the show's year, and no year is in both
+    pa, pb = _episode(ea), _episode(eb)
+    if not pa or not pb: return ea == eb   # films: the same year
+    season = lambda p: 1 if p[0] is None else p[0]   # absolute numbering starts with season 1
+    return pa[1] == pb[1] and season(pa) == season(pb)
 
 _EXTRA_NAME = re.compile(r"(?i)(?<![a-z])(nc ?op|nc ?ed|creditless|clean ?(opening|ending)|trailers?|teasers?|samples?|featurettes?|behind[ ._-]the[ ._-]scenes|deleted[ ._-]scenes?|making[ ._-]of|bd[ ._-]?menus?)(?![a-z])")
 _EXTRA_DIRS = {"extras", "extra", "featurettes", "trailers", "samples", "sample", "behind the scenes", "deleted scenes", "interviews", "bonus", "creditless", "menus", "nc"}
