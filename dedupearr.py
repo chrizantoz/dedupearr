@@ -1514,8 +1514,7 @@ def remove_fix(c, v, steps, now=None, fresh=None):
     mine_all = [h for h in client_holders(path, fresh["holders"]) if not is_usenet(h)]   # changed_now made sure at most one torrent holds it
     if mine_all:   # the torrent is still there
         cur = mine_all[0]; cfg = fresh["cfg"].get(cur["client"])
-        if no_remove_call(cur): return 409, {"error": no_remove_sentence(cur)}
-        if not seeding_done(cur): return 409, {"error": "the client says this torrent is not past your seeding rule any more, so nothing was changed. " + seed_sentence(cur)}
+        if no_remove_call(cur): return 409, {"error": no_remove_sentence(cur)}   # (a torrent changed_now let through is past the rule: it asked every holder just now)
         mine = [p for p, lst in fresh["holders"].items() if any(_hid(h) == _hid(cur) for h in lst)]
         if (sh := [p for p in mine if len({_hid(h) for h in fresh["holders"][p]}) > 1 or unseen_match(p, fresh["unseen_files"], fresh["unseen_dirs"])]):
             return 409, {"error": f"Another torrent may also hold {len(sh)} file{'s' if len(sh) != 1 else ''} of the torrent '{cur['name']}' (cross-seeding), so nothing was changed. Remove that one in its client first (keep its files)."}

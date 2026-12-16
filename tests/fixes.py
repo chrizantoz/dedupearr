@@ -123,6 +123,8 @@ rl = row(P["rt_left"]); vrl = dict(c.execute("SELECT * FROM verdict WHERE path=?
 code, obj = d.ui_fix(c, P["rt_left"]); code2, obj2 = d.remove_fix(c, vrl, ["x"])
 check("remove: an rTorrent leftover past the rule has no button, the fix is refused in words and the file stays where rTorrent expects it",
       rl and rl["code"] == "LEFTOVER" and not rl["fixable"] and code == 400 and code2 == 409 and "cannot remove torrents" in obj2.get("error", "") and os.path.exists(P["rt_left"]) and "_writes" not in world, (rl and rl["fixable"], code, code2, obj2))
+RT = next(t for t in world["rtorrent"] if t["id"] == "B1B2C3D4E5F60718293A4B5C6D7E8F9012345678"); world["rtorrent"].remove(RT); code3, obj3 = d.remove_fix(c, vrl, ["x"]); world["rtorrent"].append(RT)
+check("remove: an rTorrent row stays refused even when rTorrent no longer lists the torrent at fix time; the next scan judges the file again", code3 == 409 and "cannot remove torrents" in obj3.get("error", "") and os.path.exists(P["rt_left"]), (code3, obj3))
 d.client_remove({"client": "qBittorrent", "id": "abc123", "name": "x"}); check("remove: qBittorrent is told to keep the files too", world["_removed"][-1] == ("abc123", "false"), world["_removed"][-1])
 # ---- 'Move all shown' (2026-11-14): many plain moves in one press, each through the same checks; a torrent removal never rides along
 hid = next(h["id"] for h in d.holding(c)["items"] if h["orig"] == scary); d.restore_held(c, hid); world["deluge"].append(dict(T0))

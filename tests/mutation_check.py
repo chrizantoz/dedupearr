@@ -34,7 +34,7 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("a download still coming in called seeding only", 'elif ci and not ci.get("finished") and code in ("DOWNLOAD_UNMATCHED", "LOOKALIKE"):', 'elif False:'),
     ("the arr's import queue ignored", 'elif (aq := queue_for(r["path"], queue)) and code in', 'elif (aq := None) and code in'),
     ("remove fix deletes the torrent's files", '"core.remove_torrent", [ci["id"], False]', '"core.remove_torrent", [ci["id"], True]'),
-    ("remove fix trusts last night's scan", 'if not seeding_done(cur): return 409', 'if False: return 409'),
+    ("remove fix trusts last night's scan", 'if (h := next((h for h in hs if not seeding_done(h)), None)): return "the client says', 'if False: return "the client says'),
     ("remove fix ignores the torrent's other files", 'if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)', 'if False: return 1'),
     ("remove fix takes a pack although one file is in no library", 'if odd: return [], 0,', 'if False: return [], 0,'),
     ("remove fix leaves half a pack in the bin when a later file cannot move", 'if code != 200: return back(f"one file of the torrent', 'if code != 200: return code, obj; back(f"one file of the torrent'),
