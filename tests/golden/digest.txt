@@ -5,7 +5,7 @@ Needs you: 6 files, 10.5 MB to get back
   - Stored twice: 1 file, 4.2 MB
   - Stored twice, header differs: 1 file, 4.2 MB
   ... and 2 more kinds
-Can go right now: 10.5 MB
+Can go right now: 2.1 MB
 Still undecided: 11.5 MB of downloads
 Since yesterday: 2 files moved to the holding bin (5.2 GB), 1 put back, 1 deleted for good (6 GB back)
 Holding bin: 2 files, 6.2 GB; 1 will be deleted for good within a day

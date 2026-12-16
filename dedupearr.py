@@ -110,7 +110,24 @@ def http_json(url, data=None, headers=None, cj=None, timeout=None, form=False):
     return json.loads(raw) if raw.strip() else {}
 
 ACTIVE = {}   # kind -> the settings the last scan used for it (from here, the page, or an arr's list); the fixes ask the same client
-def active_cfg(kind): return ACTIVE.get(kind) or CLIENTS[kind]
+def active_cfg(kind):
+    """The settings to reach one client with: what the last scan (or fix) used, else, after a restart, the address the last scan stored (#46:
+    a client found through an arr has no address here, and forgetting it made a fix think its torrent was gone). An address set here wins."""
+    if kind in ACTIVE: return ACTIVE[kind]
+    if CLIENTS[kind]["url"]: return CLIENTS[kind]
+    saved = _saved_plan().get(kind) or {}
+    return dict(CLIENTS[kind], url=saved.get("url") or "", user=CLIENTS[kind].get("user") or saved.get("user") or "") if saved.get("url") else CLIENTS[kind]
+def _saved_plan():
+    """{kind: {"url", "user"}} of the clients the last scan asked, as stored in the database (never a password or key)."""
+    try:
+        c = db(); raw = kv_get(c, "client_plan"); c.close(); j = json.loads(raw) if raw else {}
+        return {k: v for k, v in j.items() if k in CLIENTS and isinstance(v, dict) and isinstance(v.get("url"), str)} if isinstance(j, dict) else {}
+    except Exception: return {}
+def _hold(out, key, info):
+    """#44: one path, every torrent that holds it. Two torrents on one file (cross-seeding) are both kept, never one in place of the other."""
+    out.setdefault(key, []).append(info)
+def _no_address(cfg):
+    if not (cfg or {}).get("url"): raise RuntimeError("it has no address here")   # #46: no address is no answer, never 'it holds nothing'
 def deluge_session(cfg=None):
     """A signed-in call(method, params) for Deluge's web JSON."""
     cfg = cfg or active_cfg("Deluge"); cj = http.cookiejar.CookieJar(); u = cfg["url"] + "/json"; n = [0]
@@ -124,33 +141,31 @@ def deluge_session(cfg=None):
         if hosts: call("web.connect", [hosts[0][0]])
     return call
 def read_deluge(cfg=None, timeout=None):
-    cfg = cfg or active_cfg("Deluge")
-    if not cfg["url"]: return {}
+    cfg = cfg or active_cfg("Deluge"); _no_address(cfg)
     call = deluge_session(cfg)
     fields = ["name", "save_path", "state", "ratio", "seeding_time", "time_added", "label", "total_size", "is_finished", "progress", "files", "private"]
     ts = call("core.get_torrents_status", [{}, fields]) or {}
     out = {}
     for tid, t in ts.items():
-        for f in t.get("files") or []:
-            out[map_client_path(os.path.join(t["save_path"], f["path"]))] = {"client": "Deluge", "name": t["name"], "state": str(t.get("state", "")).lower(), "ratio": float(t.get("ratio") or 0),
-                                                                            "seeding_days": float(t.get("seeding_time") or 0) / 86400, "label": t.get("label") or "", "finished": bool(t.get("is_finished")), "id": tid,
-                                                                            "private": t.get("private") if isinstance(t.get("private"), bool) else None}
+        info = {"client": "Deluge", "name": t["name"], "state": str(t.get("state", "")).lower(), "ratio": float(t.get("ratio") or 0),
+                "seeding_days": float(t.get("seeding_time") or 0) / 86400, "label": t.get("label") or "", "finished": bool(t.get("is_finished")), "id": tid,
+                "private": t.get("private") if isinstance(t.get("private"), bool) else None}
+        for f in t.get("files") or []: _hold(out, map_client_path(os.path.join(t["save_path"], f["path"])), info)
     CLIENT_STATUS["Deluge"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents"}; return out
 
 def read_nzbget(cfg=None, timeout=None):
-    cfg = cfg or active_cfg("NZBGet")
-    if not cfg["url"]: return {}
+    cfg = cfg or active_cfg("NZBGet"); _no_address(cfg)
     H = {"Authorization": "Basic " + base64.b64encode(f"{cfg.get('user') or ''}:{cfg.get('password') or ''}".encode()).decode()}; u = cfg["url"] + "/jsonrpc"
     hist = http_json(u, {"method": "history", "params": [False]}, H, timeout=timeout).get("result") or []
     groups = http_json(u, {"method": "listgroups", "params": [0]}, H, timeout=timeout).get("result") or []
     out = {}
     for h in hist:   # a usenet download is a folder; any file under it belongs to it (keys end with '/')
         d = map_client_path(h.get("FinalDir") or h.get("DestDir") or "")
-        if d: out[d.rstrip("/") + "/"] = {"client": "NZBGet", "name": h.get("Name", ""), "state": "finished" if str(h.get("Status", "")).startswith("SUCCESS") else "failed" if "FAILURE" in str(h.get("Status", "")) else str(h.get("Status", "")).lower(),
-                                           "ratio": 0.0, "seeding_days": 0.0, "label": h.get("Category") or "", "finished": True, "id": h.get("NZBID"), "usenet": True}
+        if d: _hold(out, d.rstrip("/") + "/", {"client": "NZBGet", "name": h.get("Name", ""), "state": "finished" if str(h.get("Status", "")).startswith("SUCCESS") else "failed" if "FAILURE" in str(h.get("Status", "")) else str(h.get("Status", "")).lower(),
+                                               "ratio": 0.0, "seeding_days": 0.0, "label": h.get("Category") or "", "finished": True, "id": h.get("NZBID"), "usenet": True})
     for g in groups:
         d = map_client_path(g.get("DestDir") or "")
-        if d: out[d.rstrip("/") + "/"] = {"client": "NZBGet", "name": g.get("NZBName", ""), "state": "downloading", "ratio": 0.0, "seeding_days": 0.0, "label": g.get("Category") or "", "finished": False, "id": g.get("NZBID"), "usenet": True}
+        if d: _hold(out, d.rstrip("/") + "/", {"client": "NZBGet", "name": g.get("NZBName", ""), "state": "downloading", "ratio": 0.0, "seeding_days": 0.0, "label": g.get("Category") or "", "finished": False, "id": g.get("NZBID"), "usenet": True})
     CLIENT_STATUS["NZBGet"] = {"ok": True, "n": len(hist), "note": f"{len(hist)} in history, {len(groups)} downloading"}; return out
 
 def qbit_session(cfg=None):
@@ -160,15 +175,14 @@ def qbit_session(cfg=None):
     if "Ok" not in urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cj)).open(req, timeout=30).read().decode(): raise RuntimeError("the login was refused")
     return base, cj
 def read_qbit(cfg=None, timeout=None):
-    cfg = cfg or active_cfg("qBittorrent")
-    if not cfg["url"]: return {}
+    cfg = cfg or active_cfg("qBittorrent"); _no_address(cfg)
     base, cj = qbit_session(cfg)
     out = {}; ts = http_json(base + "/torrents/info", cj=cj) or []
     for t in ts:
-        for f in http_json(base + "/torrents/files?hash=" + t["hash"], cj=cj) or []:
-            out[map_client_path(os.path.join(t["save_path"], f["name"]))] = {"client": "qBittorrent", "name": t["name"], "state": str(t.get("state", "")).lower(), "ratio": float(t.get("ratio") or 0),
-                                                                             "seeding_days": float(t.get("seeding_time") or 0) / 86400, "label": t.get("category") or "", "finished": float(t.get("progress") or 0) >= 1, "id": t["hash"],
-                                                                             "private": next((t[k] for k in ("private", "is_private", "isPrivate") if isinstance(t.get(k), bool)), None)}
+        info = {"client": "qBittorrent", "name": t["name"], "state": str(t.get("state", "")).lower(), "ratio": float(t.get("ratio") or 0),
+                "seeding_days": float(t.get("seeding_time") or 0) / 86400, "label": t.get("category") or "", "finished": float(t.get("progress") or 0) >= 1, "id": t["hash"],
+                "private": next((t[k] for k in ("private", "is_private", "isPrivate") if isinstance(t.get(k), bool)), None)}
+        for f in http_json(base + "/torrents/files?hash=" + t["hash"], cj=cj) or []: _hold(out, map_client_path(os.path.join(t["save_path"], f["name"])), info)
     CLIENT_STATUS["qBittorrent"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents"}; return out
 
 def _basic(user, password): return {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()} if user or password else {}
@@ -190,8 +204,7 @@ RT_FIELDS = ["d.hash=", "d.name=", "d.directory=", "d.custom1=", "d.complete=", 
 def read_rtorrent(cfg=None, timeout=None):
     """P2.3: rTorrent over XML-RPC (recorded from rTorrent 0.16 on 2026-11-18). Reads only: one d.multicall2 for the torrents, one system.multicall
     for their files. Ratio comes in thousandths; rTorrent keeps no seeding time, so it is counted from the moment the torrent finished."""
-    cfg = cfg or CLIENTS["rTorrent"]
-    if not cfg["url"]: return {}
+    cfg = cfg or active_cfg("rTorrent"); _no_address(cfg)
     H = _basic(cfg.get("user"), cfg.get("password")); call = lambda m, p: xmlrpc_call(cfg["url"], m, p, H, timeout)
     ts = [t for t in (call("d.multicall2", ["", "main", *RT_FIELDS]) or []) if isinstance(t, list) and len(t) >= len(RT_FIELDS) and isinstance(t[0], str) and t[0]]
     files = []
@@ -208,15 +221,14 @@ def read_rtorrent(cfg=None, timeout=None):
         info = {"client": "rTorrent", "name": str(name), "state": state, "ratio": _num(ratio) / 1000, "seeding_days": max(0.0, now - fin) / 86400 if done and fin > 0 else 0.0,
                 "label": urllib.parse.unquote(label) if isinstance(label, str) else "", "finished": done, "id": h, "private": bool(private) if isinstance(private, (int, bool)) else None}
         for f in fl:
-            if isinstance(f, list) and f and isinstance(f[0], str) and f[0]: out[map_client_path(os.path.join(d_, f[0]))] = info
+            if isinstance(f, list) and f and isinstance(f[0], str) and f[0]: _hold(out, map_client_path(os.path.join(d_, f[0])), info)
     CLIENT_STATUS["rTorrent"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents"}; return out
 
 TR_STATUS = {0: "stopped", 1: "queued to check", 2: "checking", 3: "queued", 4: "downloading", 5: "queued to seed", 6: "seeding"}
 def read_transmission(cfg=None, timeout=None):
     """P2.3: Transmission's RPC (recorded from Transmission 4.1 on 2026-11-18): the session-id handshake, then one torrent-get with the files.
     isFinished in Transmission means 'stopped at its seed limit', so a torrent counts as finished when nothing is left to download."""
-    cfg = cfg or CLIENTS["Transmission"]
-    if not cfg["url"]: return {}
+    cfg = cfg or active_cfg("Transmission"); _no_address(cfg)
     u = cfg["url"] if cfg["url"].endswith("/rpc") else cfg["url"] + ("/rpc" if cfg["url"].endswith("/transmission") else "/transmission/rpc")
     H = {"Content-Type": "application/json", **_basic(cfg.get("user"), cfg.get("password"))}; sid = ""
     fields = ["hashString", "name", "downloadDir", "status", "percentDone", "leftUntilDone", "uploadRatio", "secondsSeeding", "isPrivate", "labels", "files"]
@@ -240,7 +252,7 @@ def read_transmission(cfg=None, timeout=None):
                 "ratio": max(0.0, _num(t.get("uploadRatio"))), "seeding_days": max(0.0, _num(t.get("secondsSeeding"))) / 86400, "label": str(labels[0]) if labels else "",
                 "finished": done, "id": t["hashString"], "private": t.get("isPrivate") if isinstance(t.get("isPrivate"), bool) else None}
         for f in t.get("files") if isinstance(t.get("files"), list) else []:
-            if isinstance(f, dict) and isinstance(f.get("name"), str) and f["name"]: out[map_client_path(os.path.join(d_, f["name"]))] = info
+            if isinstance(f, dict) and isinstance(f.get("name"), str) and f["name"]: _hold(out, map_client_path(os.path.join(d_, f["name"])), info)
     CLIENT_STATUS["Transmission"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents"}; return out
 
 SAB_DONE = {"completed": "finished", "failed": "failed"}
@@ -248,8 +260,7 @@ def read_sabnzbd(cfg=None, timeout=None):
     """P2.3: SABnzbd's API (recorded from SABnzbd 5.1 on 2026-11-18): history (finished and failed jobs, where they were stored) and the queue.
     A finished job's 'storage' is its folder, or the file itself when the job held one file; queue items have no folder yet unless the
     incomplete folder is an absolute path."""
-    cfg = cfg or CLIENTS["SABnzbd"]
-    if not cfg["url"]: return {}
+    cfg = cfg or active_cfg("SABnzbd"); _no_address(cfg)
     api = lambda mode, extra="": http_json(f"{cfg['url']}/api?mode={mode}&output=json&apikey={urllib.parse.quote(cfg.get('key') or '')}{extra}", timeout=timeout)
     h = api("history", "&limit=5000")
     if not isinstance(h, dict) or not isinstance(h.get("history"), dict): raise RuntimeError("the API key was refused" if isinstance(h, dict) and "error" in h else "not SABnzbd's history")
@@ -260,25 +271,29 @@ def read_sabnzbd(cfg=None, timeout=None):
         name = str(s.get("name") or ""); st = str(s.get("status") or "").lower()
         if os.path.splitext(d_)[1].lower() in VIDEO_EXT and os.path.basename(os.path.dirname(d_)) == name: d_ = os.path.dirname(d_)   # one-file job: the job's folder
         key = map_client_path(d_) if os.path.splitext(d_)[1].lower() in VIDEO_EXT else map_client_path(d_).rstrip("/") + "/"
-        out[key] = {"client": "SABnzbd", "usenet": True, "name": name, "state": SAB_DONE.get(st, st or "unknown"), "ratio": 0.0, "seeding_days": 0.0, "label": str(s.get("category") or ""), "finished": st in SAB_DONE, "id": s.get("nzo_id")}
+        _hold(out, key, {"client": "SABnzbd", "usenet": True, "name": name, "state": SAB_DONE.get(st, st or "unknown"), "ratio": 0.0, "seeding_days": 0.0, "label": str(s.get("category") or ""), "finished": st in SAB_DONE, "id": s.get("nzo_id")})
     q = api("queue"); qs = [s for s in ((q.get("queue") or {}).get("slots") or []) if isinstance(s, dict)] if isinstance(q, dict) else []
     inc = ""
     if qs:
         try: inc = str((((api("get_config", "&section=misc") or {}).get("config") or {}).get("misc") or {}).get("download_dir") or "")
         except Exception: inc = ""
     for s in qs:
-        if inc.startswith("/") and s.get("filename"): out[map_client_path(os.path.join(inc, str(s["filename"]))).rstrip("/") + "/"] = {"client": "SABnzbd", "usenet": True, "name": str(s["filename"]), "state": "downloading", "ratio": 0.0, "seeding_days": 0.0, "label": str(s.get("cat") or ""), "finished": False, "id": s.get("nzo_id")}
+        if inc.startswith("/") and s.get("filename"): _hold(out, map_client_path(os.path.join(inc, str(s["filename"]))).rstrip("/") + "/", {"client": "SABnzbd", "usenet": True, "name": str(s["filename"]), "state": "downloading", "ratio": 0.0, "seeding_days": 0.0, "label": str(s.get("cat") or ""), "finished": False, "id": s.get("nzo_id")})
     CLIENT_STATUS["SABnzbd"] = {"ok": True, "n": len(slots), "note": f"{len(slots)} in history, {len(qs)} downloading"}; return out
 
 ARR_KINDS = {"deluge": "Deluge", "nzbget": "NZBGet", "qbittorrent": "qBittorrent", "rtorrent": "rTorrent", "transmission": "Transmission", "sabnzbd": "SABnzbd"}
-def read_arr_clients():
+def read_arr_clients(down=None):
     """P2.0: each arr's Download Clients page (/api/v3/downloadclient): the kind, its address, whether it is switched on there. The arrs never hand out
-    passwords or API keys (they answer '********'), so a client that needs one still needs it set here. -> [{app, kind, known, enabled, url, user, name, priority}]"""
+    passwords or API keys (they answer '********'), so a client that needs one still needs it set here. -> [{app, kind, known, enabled, url, user, name, priority}]
+    down: a list that gets the arrs that did not answer (#43: a client only that arr lists was then not asked, so nothing it holds is known)."""
     out = []
     for app, cfg in ARRS.items():
         if not cfg["url"] or not cfg["key"]: continue
         try: lst = http_json(f"{cfg['url']}/api/{api_v(app)}/downloadclient", headers={"X-Api-Key": cfg["key"]})
-        except Exception as e: note_error(f"{app} download clients: {e}"); continue
+        except Exception as e:
+            note_error(f"{app} download clients: {e}")
+            if down is not None: down.append(app)
+            continue
         for dc in lst if isinstance(lst, list) else []:
             if not isinstance(dc, dict): continue
             impl = str(dc.get("implementation") or ""); kind = ARR_KINDS.get(impl.lower())
@@ -528,29 +543,68 @@ def plex_status():
     except Exception: pass
     return PLEX_STATUS
 
-def gather_context():
-    """Ask every configured client and arr once per scan. A client that fails is reported on About and simply leaves its files unexplained."""
-    clients = {}; found = read_arr_clients(); read, soft, notes = plan_clients(found, CLIENTS)
-    DISCOVERED.clear(); DISCOVERED.extend(found); ACTIVE.clear()
+def gather_context(scanned=frozenset()):
+    """Ask every configured client and arr once per scan. A client that fails is reported on About, and while any client is not heard from,
+    no file in the download folders counts as free: no client saying anything about a file means 'not known', never 'nothing holds it' (#43).
+    scanned: the paths this scan recorded, so a client's paths are checked against what Dedupearr sees (#45)."""
+    clients = {}; arr_down = []; found = read_arr_clients(arr_down); read, soft, notes = plan_clients(found, CLIENTS)
+    DISCOVERED.clear(); DISCOVERED.extend(found); ACTIVE.clear(); unknown = []; unseen_files = {}; unseen_dirs = {}
     for name, fn in READERS.items():
         if name not in read and name not in soft: CLIENT_STATUS.pop(name, None); continue
         cfg, src = read.get(name) or soft[name]; ACTIVE[name] = cfg
-        try: clients.update(fn(cfg, None if name in read else min(CLIENT_TIMEOUT, 10)))
+        try: got = fn(cfg, None if name in read else min(CLIENT_TIMEOUT, 10))
         except Exception as e:
             if name in soft:   # switched off in the arr and not answering: that is what switched off usually means, not a fault
                 CLIENT_STATUS.pop(name, None); ACTIVE.pop(name, None); notes.append(f"{name} is switched off in {src.capitalize()} and did not answer at its address, so it is not read."); continue
             hint = f" (its address came from {src.capitalize()}'s settings, which never share passwords or API keys: set them here)" if src in ARRS and name in NEEDS_SECRET else ""
             CLIENT_STATUS[name] = {"ok": False, "n": 0, "note": (str(e)[:160] + hint)[:300]}; note_error(f"{name}: {e}")
-            continue
+            unknown.append((f"{name} could not be read in the last scan", f"{name} was not read")); continue
         CLIENT_STATUS[name]["source"] = src
         if name in soft: CLIENT_STATUS[name]["note"] += f"; switched off in {src.capitalize()}, but still running, so its files are explained"
+        seen, unseen = path_check(got, scanned)
+        if got and not seen:   # #45: it answered, but in folders Dedupearr cannot see: a CLIENT_PATH_MAP that is missing or wrong. Every file of it would look free
+            what = f"{CLIENT_STATUS[name].get('n', 0)} {'jobs' if name in USENET else 'torrents'}"
+            CLIENT_STATUS[name].update(ok=False, answered=True, note=f"none of its folders ({', '.join(sorted({_folder(k)[:60] for k in unseen})[:3])}) is a folder Dedupearr can see, so none of its {what} can be matched to a file here; if {name} sees your files under another path, set CLIENT_PATH_MAP (clientpath=ourpath)"[:400])
+            note_error(f"{name}: none of its folders is a folder Dedupearr can see; set CLIENT_PATH_MAP")
+            unknown.append((f"{name} answered, but none of its folders is one Dedupearr can see (if {name} sees your files under another path, set the client path map on the container)", f"{name}'s folders not matched")); continue
+        if unseen:   # some of its folders are not seen here: a file of the same name in the download folders may be one of them under another path
+            CLIENT_STATUS[name].update(warn=True, note=CLIENT_STATUS[name]["note"] + f"; {len(unseen)} of its {'folders' if name in USENET else 'files'} sit in folders Dedupearr cannot see ({', '.join(sorted({_folder(k)[:60] for k in unseen})[:2])}), so a file of the same name here is not called free; if that is your download folder under another path, set CLIENT_PATH_MAP")
+            for k in unseen: (unseen_dirs if k.endswith("/") else unseen_files).setdefault(os.path.basename(k.rstrip("/")), name)
+        for p, lst in got.items(): clients.setdefault(p, []).extend(lst)
+    unknown += unread_clients(found, read) + [(f"{a.capitalize()} did not say which download clients it uses", f"{a.capitalize()} was not asked") for a in arr_down]
+    if not ACTIVE: unknown.append(("no download client is connected (connect yours, or the arr that uses it)", "no client connected"))
     DISCOVERY_NOTES[:] = notes
-    ctx = {"clients": clients, "imports": read_arr_imports(), "queue": read_arr_queue(), **read_arr_roots(), "clients_ok": any(v["ok"] for k, v in CLIENT_STATUS.items() if k in CLIENTS), "auditarr": read_auditarr(), "plex": read_plex()}
+    ctx = {"clients": clients, "unknown": unknown, "unseen_files": unseen_files, "unseen_dirs": unseen_dirs, "imports": read_arr_imports(), "queue": read_arr_queue(), **read_arr_roots(), "auditarr": read_auditarr(), "plex": read_plex()}
     try:   # remembered across restarts, so the page and About stay consistent until the next scan asks again
         c = db(); kv_set(c, "client_status", json.dumps(CLIENT_STATUS)); kv_set(c, "auditarr_status", json.dumps(AUDITARR_STATUS)); kv_set(c, "plex_status", json.dumps(PLEX_STATUS))
-        kv_set(c, "discovery", json.dumps({"notes": notes, "found": [{k: v for k, v in f.items() if k != "user"} for f in found]})); kv_set(c, "arr_layout", json.dumps(LAYOUT)); c.close()
+        kv_set(c, "discovery", json.dumps({"notes": notes, "found": [{k: v for k, v in f.items() if k != "user"} for f in found]})); kv_set(c, "arr_layout", json.dumps(LAYOUT))
+        kv_set(c, "client_plan", json.dumps({k: {"url": v.get("url") or "", "user": v.get("user") or ""} for k, v in ACTIVE.items()}))   # #46: addresses only, never a password or key
+        kv_set(c, "clients_unknown", json.dumps(unknown)); c.close()
     except Exception as e: log(f"could not remember the client status: {e}")
     return ctx
+def _folder(key): return key.rstrip("/") if key.endswith("/") else os.path.dirname(key)
+def path_check(got, scanned=frozenset()):
+    """#45: which of a client's paths Dedupearr can see. -> (how many it sees, [the ones it cannot]). A path is seen when the scan recorded it, or
+    its folder or the folder above is a folder here, inside the scanned folders (a finished pack whose folder is gone still sits in a download folder
+    that exists). A path anywhere else is what a missing or wrong CLIENT_PATH_MAP looks like: the client says /downloads, Dedupearr has /data."""
+    seen = 0; unseen = []; isdir = {}; roots = [r.rstrip("/") for r in SCAN_ROOTS if r.rstrip("/")]
+    def there(d):
+        if d not in isdir: isdir[d] = any(d == r or d.startswith(r + "/") for r in roots) and os.path.isdir(d)
+        return isdir[d]
+    for key in got:
+        f = _folder(key)
+        if key in scanned or there(f) or there(os.path.dirname(f)): seen += 1
+        else: unseen.append(key)
+    return seen, unseen
+def unread_clients(found, read):
+    """#43: clients an arr has switched on that this scan could not ask: a kind Dedupearr cannot read, or one whose address the arr's list does not give.
+    Either may hold any file in the download folders. -> [(why, short)]"""
+    out = []
+    for f in found:
+        if not f["enabled"]: continue
+        if not f["known"]: out.append((f"{f['app'].capitalize()} also uses {f['kind']}, which Dedupearr cannot read yet (switch it off in {f['app'].capitalize()} if you no longer use it)", f"{f['kind']} cannot be read"))
+        elif f["kind"] not in read: out.append((f"{f['app'].capitalize()} uses {f['kind']}, but its address could not be taken from {f['app'].capitalize()}'s settings (set it on the Setup tab)", f"{f['kind']} has no address"))
+    return list(dict.fromkeys(out))
 
 READERS = {"Deluge": read_deluge, "NZBGet": read_nzbget, "qBittorrent": read_qbit, "rTorrent": read_rtorrent, "Transmission": read_transmission, "SABnzbd": read_sabnzbd}
 NEEDS_SECRET = {"Deluge", "NZBGet", "qBittorrent", "SABnzbd"}   # these never answer without the password or key the arrs keep to themselves
@@ -563,6 +617,12 @@ def discovery():
         c = db(); saved = kv_get(c, "discovery"); c.close(); j = json.loads(saved) if saved else {}
         return {"notes": [str(n) for n in j.get("notes") or []], "found": [f for f in j.get("found") or [] if isinstance(f, dict)]}
     except Exception: return {"notes": [], "found": []}
+def clients_unknown():
+    """#43: why the last scan could not call any download free, as [(why, short)]; [] when every client answered."""
+    try:
+        c = db(); j = json.loads(kv_get(c, "clients_unknown") or "[]"); c.close()
+        return [(str(w), str(s)) for w, s in j] if isinstance(j, list) and all(isinstance(x, list) and len(x) == 2 for x in j) else []
+    except Exception: return []
 def client_status():
     if CLIENT_STATUS: return CLIENT_STATUS
     try:
@@ -571,17 +631,33 @@ def client_status():
     except Exception: pass
     return CLIENT_STATUS
 
-def client_for(path, clients):
-    if path in clients: return clients[path]
-    d = path
+def client_holders(path, clients):
+    """#44: every torrent or usenet job that holds this file: the torrents that name it and the usenet jobs whose folder it sits in. [] when none does."""
+    out = list(clients.get(path) or []); d = path
     while len(d) > 1:
-        d = os.path.dirname(d)
-        if d + "/" in clients: return clients[d + "/"]
-    return None
+        d = os.path.dirname(d); out += clients.get(d + "/") or []
+    return out
+def client_for(path, clients): return holding_longest(client_holders(path, clients))
+def holding_longest(holders):
+    """Of the torrents that share one file, the one that keeps it longest, so the row names what it waits for: one still downloading, then one
+    still seeding, a private one before one that does not say and a public one. None when nothing holds it."""
+    if not holders: return None
+    return min(holders, key=lambda h: (bool(h.get("finished")), seeding_done(h), {True: 0, None: 1, False: 2}.get(h.get("private") if isinstance(h.get("private"), bool) else None), str(h.get("client")), str(h.get("id"))))
+def unseen_match(path, unseen_files, unseen_dirs):
+    """#45: the client that lists a file of this name (or a usenet folder of this name) in a folder Dedupearr cannot see, or ''. It may be this file under another path."""
+    return unseen_files.get(os.path.basename(path)) or next((unseen_dirs[s] for s in path.split("/")[:-1] if s in unseen_dirs), "")
+def unknown_for(path, ctx):
+    """#43-#45: why nobody can say whether this download is free, as [(why, short)]; [] when every client answered, can be matched, and none of them
+    may know it under another name."""
+    out = list(ctx.get("unknown") or [])
+    if (n := unseen_match(path, ctx.get("unseen_files") or {}, ctx.get("unseen_dirs") or {})):
+        out.append((f"{n} lists a file of this name in a folder Dedupearr cannot see, which may be this file under another path (if {n} sees your downloads under another path, set the client path map on the container)", f"{n} may hold it under another path"))
+    return out
 
 def seeding_done(ci):
-    """Nothing holds the file (no client knows it), or the client finished it and your seeding rule is met."""
-    if ci is None: return True
+    """The client finished the file and your seeding rule is met. None (no holder given) is never 'done': whether nothing holds a file is decided
+    from a complete answer of every client, not here (#43)."""
+    if ci is None: return False
     if not ci.get("finished"): return False
     if is_usenet(ci): return True
     r_ok, d_ok = ci.get("ratio", 0) >= SEED_MIN_RATIO, ci.get("seeding_days", 0) >= SEED_MIN_DAYS
@@ -637,7 +713,7 @@ def db():
     """)
     if "link_ino" not in {r[1] for r in c.execute("PRAGMA table_info(held)")}: c.execute("ALTER TABLE held ADD COLUMN link_ino INTEGER")   # P3.3: the hardlink a relink left at the old place
     cols = {r[1] for r in c.execute("PRAGMA table_info(verdict)")}
-    for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT")):
+    for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT")):   # holders: #44, unknown: #43
         if col not in cols: c.execute(f"ALTER TABLE verdict ADD COLUMN {col} {typ}")
     return c
 
@@ -804,7 +880,7 @@ def scan(c=None, now=None):
             n += 1; total += st.st_size; SCANNING["files"] = n
             if n % 500 == 0: c.commit()
         c.commit(); SCANNING["phase"] = "asking the download clients and the arrs"
-        ctx = gather_context(); SCANNING["phase"] = "judging"
+        ctx = gather_context(frozenset(r[0] for r in c.execute("SELECT path FROM file"))); SCANNING["phase"] = "judging"
         wasted = judge(c, now, ctx)
         c.execute("INSERT INTO run(started,finished,files,bytes,wasted,note) VALUES(?,?,?,?,?,?)", (started, time.time(), n, total, wasted, "ok"))
         c.commit(); log(f"scan done: {n} files, {human(total)}, {human(wasted)} that can come back")
@@ -818,8 +894,9 @@ def scan(c=None, now=None):
         if own: c.close()
 
 def judge(c, now, ctx=None):
-    ctx = ctx or {"clients": {}, "imports": {}, "clients_ok": False}; clients, imports, clients_ok = ctx["clients"], ctx["imports"], ctx.get("clients_ok", False); queue = ctx.get("queue") or {}
-    extra = {}   # path -> (client info or None, removable)
+    ctx = ctx or {"clients": {}, "imports": {}, "unknown": [("no download client was asked", "no client asked")]}; clients, imports = ctx["clients"], ctx["imports"]; queue = ctx.get("queue") or {}
+    clients_ok = not ctx.get("unknown")   # every client answered and can be matched: only then can 'no client knows it' mean 'nothing holds it' (#43)
+    extra = {}   # path -> (client info or None, removable, every holder, why it is not known)
     extra_q = {}   # path -> what the arr's queue says (#20)
     rows = [dict(r) for r in c.execute("SELECT * FROM file")]
     aud = ctx.get("auditarr") or {"files": {}, "trash": []}; atrash = set(); extra_a = {}   # P2.4: what Auditarr changed, and its trash (a recycle bin Auditarr empties itself)
@@ -846,8 +923,8 @@ def judge(c, now, ctx=None):
             lib = next(m for m in members if m["kind"] == "library")
             ev = f"inode {ino}, link count {lib['nlink']}, {len(members)} names on this scan"
             for m in members:
-                ci = client_for(m["path"], clients) if m["kind"] == "download" else None
-                if ci: extra[m["path"]] = (ci, False)
+                hs = client_holders(m["path"], clients) if m["kind"] == "download" else []; ci = holding_longest(hs)
+                if ci: extra[m["path"]] = (ci, False, hs, [])
                 if m is lib: verdicts[m["path"]] = ("REAL_COPY", m["kind"], m["size"], 0, [x["path"] for x in members if x is not lib][0], ev)
                 elif m["kind"] == "download": verdicts[m["path"]] = ("LINKED_SEED", m["kind"], m["size"], 0, lib["path"], ev + ("; " + client_text(ci) if ci or clients_ok else ""))
         elif kinds == {"library"} and len(members) > 1:
@@ -877,7 +954,8 @@ def judge(c, now, ctx=None):
             for k2, l in lib_by_title.get((k or " ").rsplit(" ", 1)[0], []):
                 if same_title(k, k2):
                     code, twin, ev = "DOWNLOAD_OTHER_RELEASE", l["path"], f"inode {r['ino']}, link count {r['nlink']}, {human(r['size'])}; the library has a different release of the same title ({human(l['size'])}, inode {l['ino']})"; break
-        ci = client_for(r["path"], clients); ai = imports.get(r["path"])
+        hs = client_holders(r["path"], clients); ci = holding_longest(hs); ai = imports.get(r["path"])   # #44: every torrent on the file; the row names the one that keeps it longest
+        unk = unknown_for(r["path"], ctx)   # #43: why nobody can say whether it is free, or [] when every client answered
         if any(m["path"] in atrash for m in groups.get((r["dev"], r["ino"]), [])): ev += "; the library copy it was linked to now sits in Auditarr's trash"
         if code in ("DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LOOKALIKE"):   # a lookalike is only a size coincidence: the client and the arr say what the file really is
             if ai and ai.get("imported"):
@@ -890,15 +968,17 @@ def judge(c, now, ctx=None):
                 code, twin = "AWAITING_IMPORT", None; ev += f"; {aq['app'].capitalize()} is {IMPORT_WAIT[aq['state']]}" + (f": {aq['why']}" if aq["why"] else ""); extra_q[r["path"]] = aq
             elif ci and not ci.get("finished") and code in ("DOWNLOAD_UNMATCHED", "LOOKALIKE"):   # #20: still coming in; neither seeding nor waste yet
                 code, twin = "DOWNLOADING", None; ev += "; still downloading"
-            elif clients_ok and ci is None and any(a["url"] for a in ARRS.values()): code = "ORPHAN"; ev += "; no download client knows this file and no arr imported it"
+            elif not unk and ci is None and any(a["url"] for a in ARRS.values()): code = "ORPHAN"; ev += "; no download client knows this file and no arr imported it"
             elif is_usenet(ci) and ci.get("finished") and code in ("DOWNLOAD_UNMATCHED", "LOOKALIKE") and any(a["url"] for a in ARRS.values()):   # a finished (or failed) usenet job nobody imported holds space for nothing: to decide, never "seeding only"
                 if code == "LOOKALIKE": code, twin, ev = "DOWNLOAD_UNMATCHED", None, f"inode {r['ino']}, link count {r['nlink']}, same size as a library file but different content"
                 ev += "; no arr ever imported it, and usenet does not seed"
             elif ci and code in ("DOWNLOAD_UNMATCHED", "LOOKALIKE") and any(a["url"] for a in ARRS.values()): code = "SEEDING_ONLY"; ev += "; no arr ever imported it"
             if code == "DOWNLOAD_UNMATCHED" and not (is_usenet(ci) and ci.get("finished")) and (xk := extra_kind(r["path"])):   # P1.12: not library material; a finished usenet job stays a decision (it holds space for nothing)
                 code = "EXTRA"; ev += f"; the name says it is {xk}, not something an arr imports"
-        if ci or clients_ok: ev += "; " + client_text(ci)
-        extra[r["path"]] = (ci, seeding_done(ci))
+        if hs: ev += "; " + " | ".join(client_text(h) for h in sorted(hs, key=lambda h: h is not ci)[:6]) + (f" (and {len(hs) - 6} more)" if len(hs) > 6 else "")
+        elif not unk: ev += "; " + client_text(None)
+        if unk: ev += f"; not known whether {'another' if hs else 'a'} download client holds it: " + "; ".join(w for w, _ in unk)
+        extra[r["path"]] = (ci, not unk and all(seeding_done(h) for h in hs), hs, unk)   # free only when every client answered and every holder is past the rule
         verdicts[r["path"]] = (code, "download", r["size"], r["size"] if code in ("DUPLICATE_COPY", "DUPLICATE_HEADER", "DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LEFTOVER", "ORPHAN") else 0, twin, ev)
     # 3. everything else. P2.5: with a complete answer from Plex, a library file Plex cannot show is named. Only a file that would otherwise be
     # "Only copy" gets a Plex verdict; a real copy or a library twin keeps its verdict and gains the Plex fact as evidence. Downloads, bins and
@@ -928,11 +1008,13 @@ def judge(c, now, ctx=None):
     # write back, keeping first_seen
     seen = set(verdicts)
     for path, (code, kind, size, wasted, twin, ev) in verdicts.items():
-        ci, rem = extra.get(path, (None, True)); cat = category_of(path, ctx, twin if code in TWIN_IS_EVIDENCE else None, ci, imports.get(path))
-        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ci, rem, hs, unk = extra.get(path, (None, True, [], [])); cat = category_of(path, ctx, twin if code in TWIN_IS_EVIDENCE else None, ci, imports.get(path))
+        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr,holders,unknown) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                      ON CONFLICT(path) DO UPDATE SET code=excluded.code,title=excluded.title,kind=excluded.kind,size=excluded.size,wasted=excluded.wasted,
-                     twin=excluded.twin,evidence=excluded.evidence,last_seen=excluded.last_seen,client=excluded.client,removable=excluded.removable,category=excluded.category,queue=excluded.queue,auditarr=excluded.auditarr""",
-                  (path, code, friendly_title(path), kind, size, wasted, twin, ev, now, now, json.dumps(ci) if ci else None, 1 if rem else 0, cat, json.dumps(extra_q[path]) if path in extra_q else None, json.dumps(extra_a[path]) if path in extra_a else None))
+                     twin=excluded.twin,evidence=excluded.evidence,last_seen=excluded.last_seen,client=excluded.client,removable=excluded.removable,category=excluded.category,queue=excluded.queue,auditarr=excluded.auditarr,
+                     holders=excluded.holders,unknown=excluded.unknown""",
+                  (path, code, friendly_title(path), kind, size, wasted, twin, ev, now, now, json.dumps(ci) if ci else None, 1 if rem else 0, cat, json.dumps(extra_q[path]) if path in extra_q else None, json.dumps(extra_a[path]) if path in extra_a else None,
+                   json.dumps(hs) if len(hs) > 1 else None, json.dumps({"why": "; ".join(w for w, _ in unk), "short": unk[0][1] + (" and more" if len(unk) > 1 else "")}) if unk else None))
     for r in c.execute("SELECT path FROM verdict").fetchall():
         if r["path"] not in seen: c.execute("DELETE FROM verdict WHERE path=?", (r["path"],))
     c.commit()
@@ -949,17 +1031,41 @@ LABEL = {"REAL_COPY": "Real copy", "LIBRARY_ONLY": "Only copy", "LIBRARY_TWIN": 
 # library (or says, with Ignore, that it is meant to be). "Plex does not show it" does not: one unmatched name or one trailer is a note to read
 # when you wonder where a film went, not a decision, and counting each one would bury the files that do cost space. Neither is waste.
 NEEDS_YOU = {"DUPLICATE_COPY", "DUPLICATE_HEADER", "DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LEFTOVER", "ORPHAN", "BIN_OLD", "OTHER", "NOT_IN_PLEX_FOLDER"}
-def seed_sentence(ci):
+def _j(v, k):
+    """A JSON column of a verdict row, whether the row is fresh from the database (text) or already read (dict or list)."""
+    x = v.get(k)
+    if isinstance(x, (dict, list)) or not x: return x or None
+    try: return json.loads(x)
+    except ValueError: return None
+def _hid(h): return (str(h.get("client")), str(h.get("id")))   # one torrent or usenet job, across clients
+def seed_sentence(ci, can_go=True):
+    """What one holder says. can_go=False when something else decides too (another torrent on the file, a client not heard from)."""
     if ci is None: return "Nothing holds it, so it can go now."
-    if is_usenet(ci): return "It came from usenet, so there is no seeding to wait for; it can go now."
-    if seeding_done(ci): return f"{ci['client']} has seeded it to ratio {ci['ratio']:.1f} over {ci['seeding_days']:.0f} days, past your rule, so it can go now."
+    if is_usenet(ci): return "It came from usenet, so there is no seeding to wait for" + ("; it can go now." if can_go else ".")
+    if seeding_done(ci): return f"{ci['client']} has seeded it to ratio {ci['ratio']:.1f} over {ci['seeding_days']:.0f} days, past your rule" + (", so it can go now." if can_go else ".")
     kind = "" if SEED_RULE in ("both", "either") else (" (a private torrent)" if ci.get("private") else " (a public torrent)" if ci.get("private") is False else " (the client does not say whether it is private, so the safe rule)")
     return f"{ci['client']} is still seeding it (ratio {ci['ratio']:.2f}, {ci['seeding_days']:.0f} days); your rule{kind} keeps it until ratio {SEED_MIN_RATIO:g} {'or' if rule_for(ci) == 'either' else 'and'} {SEED_MIN_DAYS:g} days."
+def unknown_sentence(unk, held=False):
+    """#43: why nobody can say whether a download is free, and what that means for it."""
+    why = unk.get("why") if isinstance(unk, dict) else "; ".join(w for w, _ in unk)
+    return f"Whether {'another' if held else 'a'} download client still needs it is not known: {why}. Nothing is offered for it until a scan hears from every client."
+def shared_sentence(hs):
+    """#44: a file several torrents share cannot go through one torrent's removal."""
+    names = sorted({str(h.get("client")) for h in hs}); where = " and ".join(names)
+    return f"{len({_hid(h) for h in hs})} torrents share this file (cross-seeding), and Dedupearr removes one torrent at a time, so the file stays where they expect it. Remove them in {where} (keep their files) and the next scan offers the move."
+def holders_sentence(hs, unk=None):
+    """What the clients say about one file: every torrent on it counts (#44), and a client that was not heard from leaves it unknown (#43)."""
+    ci = holding_longest(hs); others = len({_hid(h) for h in hs}) - 1 if hs else 0
+    if unk: return (seed_sentence(ci, can_go=False) + " " if ci else "") + unknown_sentence(unk, bool(hs))
+    if others <= 0: return seed_sentence(ci)
+    more = f"{others} other torrent{'s' if others != 1 else ''} share{'' if others != 1 else 's'} this file (cross-seeding)"
+    if all(seeding_done(h) for h in hs): return seed_sentence(ci, can_go=False) + f" {more} and {'are' if others != 1 else 'is'} past your rule too, so it can go now."
+    return seed_sentence(ci) + f" {more}; it can go only once every one of them is past your rule."
 def sentence(v):
     code, size, twin = v["code"], human(v["size"]), v.get("twin")
     t = friendly_title(twin) if twin else ""
-    ci = v.get("client") if isinstance(v.get("client"), dict) else (json.loads(v["client"]) if v.get("client") else None)
-    tail = (" " + seed_sentence(ci)) if (ci or v.get("clients_known")) else ""
+    ci = _j(v, "client"); hs = _j(v, "holders") or ([ci] if ci else []); unk = _j(v, "unknown") if v.get("kind", "download") == "download" else None
+    tail = (" " + holders_sentence(hs, unk)) if (ci or unk or v.get("clients_known")) else ""
     au = v.get("auditarr") if isinstance(v.get("auditarr"), dict) else (json.loads(v["auditarr"]) if v.get("auditarr") else None)
     if code == "AUDITARR_BIN": return "In Auditarr's trash. Auditarr deletes it for good when its own keep time runs out, or puts it back if a re-download fails. Dedupearr leaves it alone and does not count it as library."
     if code == "LEFTOVER" and au: return f"A leftover: this download was imported into the library, and Auditarr has since rewritten the library file {t} (it {au['what']} on {au['when']}). The library keeps the rewritten file, so this download is only still needed for seeding. {size} to get back.{tail}"
@@ -987,7 +1093,9 @@ def sentence(v):
     if code == "LOOKALIKE": return f"Same size as {t} but different content, so not a duplicate. Worth a look if you expected one copy."
     if code == "DOWNLOAD_UNMATCHED" and is_usenet(ci) and ci.get("finished"):
         how = "marked it failed" if ci.get("state") == "failed" else "finished it" if ci.get("state") == "finished" else "lists it as " + str(ci.get("state") or "done").replace("/", ", ")
+        if unk: return f"A usenet download nothing in the library matches and no arr imported: {ci['client']} {how}. Usenet does not seed; import it if you want it. {size} to decide on. {unknown_sentence(unk, True)}"
         return f"A usenet download nothing in the library matches and no arr imported: {ci['client']} {how}. Usenet does not seed, so nothing holds it; import it if you want it, otherwise it can go. {size} to decide on."
+    if code == "DOWNLOAD_UNMATCHED" and unk: return f"Nothing in the library matches this download. It may be a leftover from an upgrade, an orphan, or something still seeding. {size} to decide on. {unknown_sentence(unk, bool(hs))}"
     if code == "DOWNLOAD_UNMATCHED": return f"Nothing in the library matches this download. It may be a leftover from an upgrade, an orphan, or something still seeding; the download-client check (phase 2) will tell. {size} to decide on."
     if code == "DOWNLOAD_OTHER_RELEASE": return f"Nothing identical in the library, but it holds a different release of the same title: {t}. If that one is the keeper, this download is a leftover from an upgrade and can go once seeding is done. {size} to get back.{tail}"
     if code == "BIN_OLD": return f"In a recycle bin longer than your {RECYCLE_DAYS}-day rule. Emptying it would free {size}."
@@ -1003,11 +1111,13 @@ def no_remove_sentence(ci):
     return f"Dedupearr can read {ci['client']} but cannot remove torrents from it yet, so this file stays where {ci['client']} expects it. Remove the torrent in {ci['client']} (keep its files) and the next scan offers the move."
 def plan_fix(v):
     """The exact steps a fix would take for this file, in plain words, before anything is touched. Returns (kind, steps, frees) or (None, [reason], 0)."""
-    code = v["code"]; ci = v.get("client") if isinstance(v.get("client"), dict) else (json.loads(v["client"]) if v.get("client") else None)
+    code = v["code"]; ci = _j(v, "client"); hs = _j(v, "holders") or ([ci] if ci else [])
     kind = FIXABLE.get(code)
     if not kind: return None, ["Nothing to fix here: this file is fine or needs no change."], 0
+    if (unk := _j(v, "unknown")) and v.get("kind", "download") == "download": return None, [unknown_sentence(unk, bool(hs))], 0   # #43: not known is not free; no fix, not even a plan
     if kind == "relink" and ci and not ci.get("finished"): return None, ["The client is still downloading this file, so it is left alone."], 0   # a relink keeps the client seeding, so it does not wait for the seeding rule
-    if not v.get("removable", True) and kind == "remove": return None, [seed_sentence(ci)], 0
+    if not v.get("removable", True) and kind == "remove": return None, [holders_sentence(hs)], 0
+    if kind == "remove" and len({_hid(h) for h in hs}) > 1: return None, [shared_sentence(hs)], 0   # #44: removing one torrent would leave the other without its file
     if kind == "remove" and no_remove_call(ci): return None, [no_remove_sentence(ci)], 0   # P2.3: a torrent this app cannot remove keeps its file where the client expects it
     hold = f"{HOLDING_DIR}/{os.path.basename(v['path'])}"
     if kind == "relink": steps = ["Compare both files byte for byte right before the change (a big file takes a few minutes).", f"Move this copy into the holding bin at {hold} (nothing is deleted).", f"Create a hardlink from the library file {friendly_title(v['twin'] or '')} at this download's name, so the client keeps seeding the same bytes.",
@@ -1195,14 +1305,63 @@ def holding(c, now=None):
                     "when": datetime.datetime.fromtimestamp(r["at"]).isoformat(timespec="minutes"), "days_left": round(left, 1), "note": r["note"] or ""})
     return {"items": out, "bytes": sum(i["size"] for i in out), "bytes_h": human(sum(i["size"] for i in out)), "days": HOLD_DAYS, "dir": HOLDING_DIR}
 
-REMOVE_READERS = {"Deluge": lambda: read_deluge(), "qBittorrent": lambda: read_qbit()}
-def client_remove(ci):
-    """Tell the client to forget one torrent and keep its files (the file itself is already in the holding bin)."""
+REMOVE_READERS = {"Deluge": lambda: read_deluge(), "qBittorrent": lambda: read_qbit()}   # the clients Dedupearr can tell to forget a torrent
+def client_remove(ci, cfg=None):
+    """Tell the client to forget one torrent and keep its files (the file itself is already in the holding bin). cfg: the address that was just asked."""
     if ci["client"] == "Deluge":
-        if deluge_session()("core.remove_torrent", [ci["id"], False]) is False: raise RuntimeError("Deluge refused to remove the torrent")
+        if deluge_session(cfg)("core.remove_torrent", [ci["id"], False]) is False: raise RuntimeError("Deluge refused to remove the torrent")
     elif ci["client"] == "qBittorrent":
-        base, cj = qbit_session(); http_json(base + "/torrents/delete", {"hashes": ci["id"], "deleteFiles": "false"}, cj=cj, form=True)
+        base, cj = qbit_session(cfg); http_json(base + "/torrents/delete", {"hashes": ci["id"], "deleteFiles": "false"}, cj=cj, form=True)
     else: raise RuntimeError(f"no remove call for {ci['client']}")
+class NotNow(Exception): pass   # the clients cannot say right now whether a file is free; the sentence says why and that nothing was changed
+def ask_clients_now():
+    """#43: right before a file in the download folders moves, ask every client again, live: the ones set here and the ones the arrs switch on
+    now, plus every one the last scan asked (remembered across a restart, #46), not only the one named on the row. Any of them not answering,
+    answering in folders Dedupearr cannot see (#45), or a switched-on client Dedupearr cannot read means nothing moves (raises NotNow).
+    -> {"holders": {path: [holder]}, "unseen_files", "unseen_dirs": {name: client}, "cfg": {client: the settings it was asked with}}"""
+    arr_down = []; found = read_arr_clients(arr_down); read, soft, _ = plan_clients(found, CLIENTS)
+    why = [w for w, _ in unread_clients(found, read)] + [f"{a.capitalize()} did not say which download clients it uses" for a in arr_down]
+    if why: raise NotNow(f"Whether a download client still needs this file cannot be checked right now: {why[0]}. Nothing was changed.")
+    want = {k: (cfg, True) for k, (cfg, _) in read.items()}
+    for k in sorted(set(ACTIVE) | set(_saved_plan())):   # asked by the last scan: still asked, even when an arr no longer lists it or this is a fresh start
+        if k in READERS and k not in want and k not in soft: want[k] = (active_cfg(k), True)
+    for k, (cfg, _) in soft.items(): want.setdefault(k, (cfg, False))   # switched off in its arr: used when it answers, as in a scan
+    if not want: raise NotNow("No download client is connected, so whether one still needs this file is not known. Nothing was changed.")
+    out = {"holders": {}, "unseen_files": {}, "unseen_dirs": {}, "cfg": {}}; before = {k: json.loads(json.dumps(CLIENT_STATUS[k])) for k in want if k in CLIENT_STATUS}
+    try:
+        for name, (cfg, must) in want.items():
+            try: got = READERS[name](cfg, None if must else min(CLIENT_TIMEOUT, 10))
+            except Exception as e:
+                if not must: continue
+                raise NotNow(f"{name} did not answer just now ({str(e)[:120]}), so whether it still needs this file is not known. Nothing was changed; try again in a minute.") from None
+            seen, unseen = path_check(got)
+            if got and not seen: raise NotNow(f"{name} answered, but none of its folders is a folder Dedupearr can see, so it cannot say whether it holds this file. Nothing was changed; if {name} sees your files under another path, set CLIENT_PATH_MAP.")
+            for k in unseen: (out["unseen_dirs"] if k.endswith("/") else out["unseen_files"]).setdefault(os.path.basename(k.rstrip("/")), name)
+            for p, lst in got.items(): out["holders"].setdefault(p, []).extend(lst)
+            out["cfg"][name] = cfg
+    finally:   # a fix is not a scan: About keeps what the last scan learned
+        for k in want:
+            if k in before: CLIENT_STATUS[k] = before[k]
+            else: CLIENT_STATUS.pop(k, None)
+    return out
+def changed_now(path, v, fresh, kind):
+    """What the clients say right now about one file, against what its row was judged on. '' when the fix may go on, else why nothing moves."""
+    if (n := unseen_match(path, fresh["unseen_files"], fresh["unseen_dirs"])): return f"{n} lists a file of this name in a folder Dedupearr cannot see, which may be this file under another path, so nothing was changed"
+    hs = client_holders(path, fresh["holders"])
+    if kind == "relink": return next((f"{h['client']} is downloading this file right now, so nothing was changed" for h in hs if not h.get("finished")), "")
+    ci = _j(v, "client"); held = [h for h in (_j(v, "holders") or ([ci] if ci else [])) if isinstance(h, dict)]; was = {_hid(h) for h in held}
+    if (gone := sorted({str(h.get("client")) for h in held} - set(fresh["cfg"]))): return f"{gone[0]} held this file at the last scan and was not heard from just now, so nothing was changed"   # its torrent is not 'gone' just because the client is
+    new = [h for h in hs if _hid(h) not in was]
+    if new: return f"{new[0]['client']} now holds this file ('{str(new[0].get('name') or '')[:80]}'), which the last scan did not see, so nothing was changed; scan again and look at the row once more"
+    if len({_hid(h) for h in hs if not is_usenet(h)}) > 1: return shared_sentence(hs).replace(" so the file stays where they expect it.", " so nothing was changed.")
+    if (h := next((h for h in hs if not seeding_done(h)), None)): return "the client says this file is not past your seeding rule any more, so nothing was changed. " + seed_sentence(h)
+    return ""
+def orphan_fix(c, v, steps, fresh=None):
+    """P3.1: an orphan goes to the holding bin only when every client says, right now, that it does not hold it (#43)."""
+    try: fresh = fresh or ask_clients_now()
+    except NotNow as e: return 502, {"error": str(e)}
+    if (err := changed_now(v["path"], v, fresh, "bin")): return 409, {"error": err[0].upper() + err[1:]}
+    return hold_file(c, v["path"], "bin", f"{v['code']}: " + " | ".join(steps))
 PACK_HOLD = {"DUPLICATE_HEADER", "DOWNLOAD_OTHER_RELEASE", "LEFTOVER", "DUPLICATE_COPY"}   # files of a torrent that go to the holding bin when the whole torrent is removed
 PACK_STAY = {"LINKED_SEED"}   # a second name of a library file: costs nothing, stays where it is
 def pack_plan(rows, ignored=()):
@@ -1210,38 +1369,45 @@ def pack_plan(rows, ignored=()):
     The torrent may only go as a whole when every one of its files is either a copy the library does not need or a hardlink that costs nothing."""
     odd = [r for r in rows if r["code"] not in PACK_HOLD | PACK_STAY]
     if odd: return [], 0, f"its torrent also holds {len(odd)} file{'s' if len(odd) != 1 else ''} the library does not have ({LABEL.get(odd[0]['code'], odd[0]['code']).lower()}); decide {'those' if len(odd) != 1 else 'that one'} first"
+    shared = [r for r in rows if r["code"] in PACK_HOLD and len({_hid(h) for h in (_j(r, "holders") or []) if isinstance(h, dict)}) > 1]
+    if shared: return [], 0, f"another torrent also holds {len(shared)} file{'s' if len(shared) != 1 else ''} of its torrent (cross-seeding); remove that torrent in its client first (keep its files)"   # #44
+    unk = [r for r in rows if _j(r, "unknown") and r.get("kind", "download") == "download"]
+    if unk: return [], 0, f"whether a client still needs {len(unk)} file{'s' if len(unk) != 1 else ''} of its torrent is not known; a scan that hears from every client decides"   # #43
     ign = [r for r in rows if r["path"] in ignored]
     if ign: return [], 0, f"you chose to ignore {len(ign)} file{'s' if len(ign) != 1 else ''} of its torrent; un-ignore {'them' if len(ign) != 1 else 'it'} to remove the whole torrent"
     return [r["path"] for r in rows if r["code"] in PACK_HOLD], sum(1 for r in rows if r["code"] in PACK_STAY), ""
 def pack_rows(c, ci):
     """The verdicts of every scanned file that belongs to the same torrent as ci (as of the last scan)."""
     if not ci or ci.get("client") not in REMOVE_READERS: return []
-    out = []
+    out = []; me = _hid(ci)
     for r in c.execute("SELECT * FROM verdict WHERE client IS NOT NULL AND client != ''"):
-        try: k = json.loads(r["client"])
-        except ValueError: continue
-        if k.get("client") == ci["client"] and k.get("id") == ci.get("id"): out.append(dict(r))
+        r = dict(r); k = _j(r, "client"); hs = _j(r, "holders") or ([k] if k else [])   # #44: a file the torrent shares with another names only one of them on the row
+        if isinstance(hs, list) and any(isinstance(h, dict) and _hid(h) == me for h in hs): out.append(r)
     return out
-def remove_fix(c, v, steps, now=None):
+def remove_fix(c, v, steps, now=None, fresh=None):
     """P3.2: a leftover or second copy whose seeding is done. The file goes to the holding bin first; then the client is told to forget the
     torrent (never its files); if the client refuses, the file goes straight back. Returns (code, obj)."""
-    path = v["path"]; ci = json.loads(v["client"]) if isinstance(v.get("client"), str) and v["client"] else (v.get("client") or None)
+    path = v["path"]; ci = _j(v, "client")
     why = f"{v['code']}: " + " | ".join(steps); torrent = None
     if no_remove_call(ci): return 409, {"error": no_remove_sentence(ci)}
-    if ci and ci.get("client") in REMOVE_READERS:
-        try: fresh = REMOVE_READERS[ci["client"]]()
-        except Exception as e: return 502, {"error": f"{ci['client']} did not answer just now ({e}), so nothing was changed; try again in a minute"}
-        mine = {p: i for p, i in fresh.items() if i.get("id") == ci.get("id") and i.get("client") == ci["client"]}
-        if mine:   # the torrent is still there: judge it on what the client says now, not on last night's scan
-            cur = mine.get(path) or next(iter(mine.values()))
-            if not seeding_done(cur): return 409, {"error": "the client says this torrent is not past your seeding rule any more, so nothing was changed. " + seed_sentence(cur)}
-            others = [p for p in mine if p != path and os.path.exists(p) and os.path.getsize(p) >= MIN_SIZE_MB * 1024 * 1024]
-            torrent = cur
-            if others: return remove_pack(c, v, torrent, [path] + others, why, now)
+    try: fresh = fresh or ask_clients_now()   # #43: every client, live, not only the one on the row; one that does not answer stops the fix
+    except NotNow as e: return 502, {"error": str(e)}
+    if (err := changed_now(path, v, fresh, "remove")): return 409, {"error": err[0].upper() + err[1:]}   # judged on what every client says now, not on last night's scan
+    mine_all = [h for h in client_holders(path, fresh["holders"]) if not is_usenet(h)]   # changed_now made sure at most one torrent holds it
+    if mine_all:   # the torrent is still there
+        cur = mine_all[0]; cfg = fresh["cfg"].get(cur["client"])
+        if no_remove_call(cur): return 409, {"error": no_remove_sentence(cur)}
+        if not seeding_done(cur): return 409, {"error": "the client says this torrent is not past your seeding rule any more, so nothing was changed. " + seed_sentence(cur)}
+        mine = [p for p, lst in fresh["holders"].items() if any(_hid(h) == _hid(cur) for h in lst)]
+        if (sh := [p for p in mine if len({_hid(h) for h in fresh["holders"][p]}) > 1 or unseen_match(p, fresh["unseen_files"], fresh["unseen_dirs"])]):
+            return 409, {"error": f"Another torrent may also hold {len(sh)} file{'s' if len(sh) != 1 else ''} of the torrent '{cur['name']}' (cross-seeding), so nothing was changed. Remove that one in its client first (keep its files)."}
+        others = [p for p in mine if p != path and os.path.exists(p) and os.path.getsize(p) >= MIN_SIZE_MB * 1024 * 1024]
+        torrent = cur
+        if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)
     code, obj = hold_file(c, path, "remove", why, now)
     if code != 200: return code, obj
     if torrent:
-        try: client_remove(torrent)
+        try: client_remove(torrent, cfg)
         except Exception as e:
             back, _ = restore_held(c, obj["held_id"])
             record_action(c, "on", "remove", path, why, f"{torrent['client']} would not remove the torrent ({e}); the file was put back" if back == 200 else f"{torrent['client']} would not remove the torrent ({e}); the file waits in the holding bin, Put back returns it")
@@ -1260,20 +1426,23 @@ def same_bytes(a, b, tick=None):
             if x != y: return False
             if not x: return True
             if tick: tick(len(x))
-def relink_fix(c, v, steps, now=None, tick=None):
+def relink_fix(c, v, steps, now=None, tick=None, fresh=None):
     """P3.3: the download is a second copy of a library file. Compare every byte, move the copy to the holding bin, put a hardlink to the library
     file at its name (the client keeps seeding the same bytes), check the two names are one file. Any failure puts the copy back. Returns (code, obj).
     Both files stay locked for the whole fix, so Auditarr never rewrites the library file while it is being compared and linked."""
     toks = []
     try:
         for p in (v["path"], v.get("twin") or ""): toks.append(lock_take(p, "making two copies one file"))
-        return _relink_fix(c, v, steps, now, tick)
+        return _relink_fix(c, v, steps, now, tick, fresh)
     except FileBusy as e: return 409, {"error": str(e)}
     finally:
         for t in toks: lock_drop(t)
-def _relink_fix(c, v, steps, now=None, tick=None):
-    path, twin = v["path"], v.get("twin") or ""; ci = json.loads(v["client"]) if isinstance(v.get("client"), str) and v["client"] else (v.get("client") or None)
+def _relink_fix(c, v, steps, now=None, tick=None, fresh=None):
+    path, twin = v["path"], v.get("twin") or ""; ci = _j(v, "client")
     if ci and not ci.get("finished"): return 409, {"error": "the client is still downloading this file, so nothing was changed"}
+    try: fresh = fresh or ask_clients_now()   # #43: a client still writing into the file would write into the library file through the link
+    except NotNow as e: return 502, {"error": str(e)}
+    if (err := changed_now(path, v, fresh, "relink")): return 409, {"error": err}
     rows = {r["path"]: r for r in c.execute("SELECT path, dev, ino, size, kind FROM file WHERE path IN (?, ?)", (path, twin))}
     if path not in rows or twin not in rows or rows[twin]["kind"] != "library": return 409, {"error": "the last scan has no record of both files, so nothing was changed; scan again and look at the row once more"}
     path, twin = rows[path]["path"], rows[twin]["path"]
@@ -1322,7 +1491,7 @@ def relink_job(v, steps):
     finally:
         c.close(); log(f"fix relink -> {code} for {path}")
         FIXING.update(path=None, last={"path": path, "ok": code == 200, "note": obj.get("note") or obj.get("error", ""), "at": time.time()})
-def remove_pack(c, v, torrent, paths, why, now=None):
+def remove_pack(c, v, torrent, paths, why, now=None, cfg=None):
     """P3.5: a torrent with several large files (a season pack) goes as a whole or not at all. Every file must be a copy the library does not need
     or a hardlink; the copies go to the holding bin, then the client forgets the torrent; any failure puts every file back."""
     rows = {r["path"]: r for r in (dict(x) for x in c.execute(f"SELECT * FROM verdict WHERE path IN ({','.join('?' * len(paths))})", paths))}
@@ -1340,14 +1509,14 @@ def remove_pack(c, v, torrent, paths, why, now=None):
         code, obj = hold_file(c, p, "remove", f"{rows[p]['code']}: part of the torrent '{torrent['name']}', removed as a whole", now)
         if code != 200: return back(f"one file of the torrent could not be moved ({obj.get('error', '')})", code)
         held.append(obj["held_id"]); freed += obj["frees"]
-    try: client_remove(torrent)
+    try: client_remove(torrent, cfg)
     except Exception as e: return back(f"{torrent['client']} would not remove the torrent ({e})", 502)
     c.execute(f"UPDATE held SET note=? WHERE id IN ({','.join('?' * len(held))})", [f"its torrent '{torrent['name']}' was removed from {torrent['client']}; Put back returns the file, not the torrent"] + held); c.commit()
     record_action(c, "on", "remove", v["path"], f"removed the torrent '{torrent['name']}' from {torrent['client']} (files kept)", f"done; {len(held)} files wait in the holding bin" + (f", {stay} linked to the library stayed" if stay else ""))
     return 200, {"ok": True, "dry_run": False, "held_ids": held, "files": len(held), "frees": freed, "frees_h": human(freed),
                  "note": f"Removed the torrent from {torrent['client']} and moved its {len(held)} files to the holding bin" + (f"; {stay} that {'are' if stay != 1 else 'is'} linked to the library stayed" if stay else "") + f". {human(freed)} comes back after {HOLD_DAYS} days; Put back (Actions tab) returns each file until then, not the torrent."}
 LIVE_KINDS = {"bin", "remove", "relink", "empty"}   # P3.4 (2026-11-14): old recycle-bin files go to the holding bin like everything else. P3.3 (2026-11-14): relink an identical copy. P3.1: orphans to the holding bin. P3.2 (2026-11-14): remove a leftover or second copy through the client. Relink and emptying the recycle bin stay dry runs until their gates pass
-def ui_fix(c, path, background=False):
+def ui_fix(c, path, background=False, fresh=None):
     """POST /api/fix: show the plan (dry run) or carry it out (on). Phase 3 ships the 'on' branch fix by fix; until then every call is a dry run."""
     if SCANNING["on"]: return 409, {"error": "a scan is running; try again in a minute, so a fix never races the scan"}
     if FIXING["path"]: return 409, {"error": "another fix is still comparing two big files; try again when it is done"}
@@ -1357,7 +1526,7 @@ def ui_fix(c, path, background=False):
     kind, steps, frees = plan_fix(v)
     if not kind: return 400, {"error": steps[0]}
     if kind == "remove":   # a torrent with several files goes as a whole: say so in the plan, and say why not when it cannot
-        ci = json.loads(v["client"]) if v.get("client") else None; pack = pack_rows(c, ci)
+        ci = _j(v, "client"); pack = pack_rows(c, ci)
         if len(pack) > 1:
             hold, stay, why_not = pack_plan(pack, {r["path"] for r in c.execute("SELECT path FROM ignored")})
             if why_not: return 409, {"error": "Nothing was changed: " + why_not + "."}
@@ -1368,7 +1537,8 @@ def ui_fix(c, path, background=False):
         FIXING.update(path=path, since=time.time(), done=0, total=v.get("size") or 0); threading.Thread(target=relink_job, args=(v, steps), daemon=True).start()
         return 202, {"ok": True, "dry_run": False, "started": True, "kind": kind, "steps": steps, "note": "Comparing both files byte for byte first; a big file takes a few minutes. The row shows the progress and the result."}
     if FIX_MODE == "on" and kind in LIVE_KINDS:
-        code, obj = relink_fix(c, v, steps) if kind == "relink" else remove_fix(c, v, steps) if kind == "remove" else hold_file(c, path, kind, f"{v['code']}: " + " | ".join(steps))
+        code, obj = (relink_fix(c, v, steps, fresh=fresh) if kind == "relink" else remove_fix(c, v, steps, fresh=fresh) if kind == "remove" else orphan_fix(c, v, steps, fresh) if kind == "bin"
+                     else hold_file(c, path, kind, f"{v['code']}: " + " | ".join(steps)))
         if code != 200: record_action(c, "on", kind, path, " | ".join(steps), "refused: " + obj.get("error", ""))
         return code, dict(obj, kind=kind, steps=steps)
     later = FIX_MODE == "on" and kind not in LIVE_KINDS
@@ -1377,23 +1547,29 @@ def ui_fix(c, path, background=False):
                  "note": f"Dry run: nothing was changed. This fix would free {human(frees)} in {len(steps)} steps." + (" This kind of fix is not switched on yet; it arrives after its own safety checks." if later else "")}
 
 BULK_MAX = 500
-def in_bulk(kind, ci):
-    """May this fix run from 'Move all shown'? Only a plain move that Put back undoes in full: removing a torrent cannot be undone, so that stays one press per row."""
-    return FIX_MODE == "on" and kind in LIVE_KINDS and kind != "relink" and not (kind == "remove" and ci and ci.get("client") in REMOVE_READERS)
+def in_bulk(kind, ci, unk=None):
+    """May this fix run from 'Move all shown'? Only a plain move that Put back undoes in full: removing a torrent cannot be undone, so that stays one press per row.
+    Never a file whose freedom is not known (#43)."""
+    return FIX_MODE == "on" and kind in LIVE_KINDS and kind != "relink" and not (kind == "remove" and ci and ci.get("client") in REMOVE_READERS) and not unk
 def ui_fix_all(c, paths):
     """POST /api/fix_all: move every listed file to the holding bin, one after the other, each through the same checks as its own button.
     A file that is refused is left alone and named; the rest still go. Returns (code, obj)."""
     if FIX_MODE != "on": return 403, {"error": "moving many files at once only works when fixes are switched on"}
     if SCANNING["on"]: return 409, {"error": "a scan is running; try again in a minute, so a fix never races the scan"}
     if len(paths) > BULK_MAX: return 400, {"error": f"that is more than {BULK_MAX} files at once; narrow the list with a filter or the search box"}
-    ignored = {r["path"] for r in c.execute("SELECT path FROM ignored")}; done = freed = 0; skipped = []
+    ignored = {r["path"] for r in c.execute("SELECT path FROM ignored")}; done = freed = 0; skipped = []; fresh = None
     for path in dict.fromkeys(paths):
         r = c.execute("SELECT * FROM verdict WHERE path=?", (path,)).fetchone()
         if not r: skipped.append({"path": path, "error": "that file is not in the last scan"}); continue
-        ci = json.loads(r["client"]) if r["client"] else None
+        r = dict(r); ci = _j(r, "client"); unk = _j(r, "unknown") if r.get("kind") == "download" else None
         if path in ignored: skipped.append({"path": path, "error": "you chose to ignore this file"}); continue
-        if not in_bulk(FIXABLE.get(r["code"]), ci): skipped.append({"path": path, "error": "this one is not a plain move to the holding bin; use the button on its own row"}); continue
-        try: code, obj = ui_fix(c, path)
+        if unk: skipped.append({"path": path, "error": unknown_sentence(unk, bool(ci))}); continue
+        if not in_bulk(FIXABLE.get(r["code"]), ci, unk): skipped.append({"path": path, "error": "this one is not a plain move to the holding bin; use the button on its own row"}); continue
+        if r.get("kind") == "download" and fresh is None:   # #43: every client asked once, live, for the whole list
+            try: fresh = ask_clients_now()
+            except NotNow as e: fresh = e
+        if isinstance(fresh, NotNow) and r.get("kind") == "download": skipped.append({"path": path, "error": str(fresh)}); continue
+        try: code, obj = ui_fix(c, path, fresh=fresh if isinstance(fresh, dict) else None)
         except Exception as e: note_error(f"fix failed for {path}: {e!r}"); code, obj = 500, {"error": f"stopped with an error: {e}"}
         if code == 200 and not obj.get("dry_run"): done += 1; freed += obj.get("frees", 0)
         else: skipped.append({"path": path, "error": obj.get("error", "nothing was changed")})
@@ -1416,19 +1592,24 @@ def state(c):
         v["needs_you"] = v["code"] in NEEDS_YOU and v["path"] not in ignored; v["ignored"] = v["path"] in ignored
         v["twin_title"] = friendly_title(v["twin"]) if v["twin"] else None
         v["auditarr"] = json.loads(v["auditarr"]) if v.get("auditarr") else None
-        ci = json.loads(v["client"]) if v.get("client") else None; v["client"] = ci; v["client_text"] = client_text(ci) if (ci or (v["kind"] == "download" and known)) else ""
-        v["removable"] = bool(v.get("removable")) and v["needs_you"]
+        ci = _j(v, "client"); ci = ci if isinstance(ci, dict) else None; v["client"] = ci
+        hs = _j(v, "holders"); hs = [h for h in hs if isinstance(h, dict)] if isinstance(hs, list) else []; v["holders"] = hs or None; n_tor = len({_hid(h) for h in hs})
+        unk = _j(v, "unknown") if v["kind"] == "download" else None; unk = unk if isinstance(unk, dict) else None; v["unknown"] = unk   # #43: why nobody can say whether it is free
+        v["client_text"] = (client_text(ci) + (f" · and {n_tor - 1} other torrent{'s' if n_tor > 2 else ''} on the same file" if n_tor > 1 else "")) if ci else client_text(None) if (v["kind"] == "download" and known and not unk) else ""
+        v["removable"] = bool(v.get("removable")) and v["needs_you"] and not unk
         v["category"] = v.get("category") if v.get("category") in CAT_LABEL else "other"; v["category_label"] = CAT_LABEL[v["category"]]
-        v["fixable"] = v["code"] in FIXABLE and v["needs_you"] and (v["code"] in ("ORPHAN", "BIN_OLD") or v["removable"] or (v["code"] == "DUPLICATE_COPY" and (not ci or bool(ci.get("finished")))))
+        v["fixable"] = v["code"] in FIXABLE and v["needs_you"] and not unk and (v["code"] in ("ORPHAN", "BIN_OLD") or v["removable"] or (v["code"] == "DUPLICATE_COPY" and (not ci or bool(ci.get("finished")))))
         v["fix_kind"] = FIXABLE.get(v["code"]) if v["fixable"] else ""
-        v["bulk"] = bool(v["fixable"] and in_bulk(v["fix_kind"], ci))   # may go with 'Move all shown'
+        v["bulk"] = bool(v["fixable"] and in_bulk(v["fix_kind"], ci, unk))   # may go with 'Move all shown'
         v["wait"] = seed_wait(v.get("client") if isinstance(v.get("client"), dict) else None) if v["needs_you"] and not v["fixable"] and v["code"] in FIXABLE else ""   # why there is no button yet
+        if unk and v["needs_you"] and v["code"] in FIXABLE: v["wait"] = f"Not known yet · {str(unk.get('short') or 'a client was not heard from')[:80]}"
         if v["fix_kind"] == "remove" and no_remove_call(ci): v["fixable"] = False; v["fix_kind"] = ""; v["bulk"] = False; v["wait"] = f"Remove it in {ci['client']} first (keep its files)"
+        if v["fix_kind"] == "remove" and n_tor > 1: v["fixable"] = False; v["fix_kind"] = ""; v["bulk"] = False; v["wait"] = f"Shared by {n_tor} torrents · remove them in {' and '.join(sorted({str(h.get('client')) for h in hs}))} first (keep the files)"   # #44
         items.append(v)
     packs = {}
     for v in items:
-        k = v["client"]
-        if k and k.get("client") in REMOVE_READERS: packs.setdefault((k["client"], k.get("id")), []).append(v)
+        for k in v["holders"] or ([v["client"]] if v["client"] else []):   # #44: a shared file belongs to every torrent that holds it
+            if k.get("client") in REMOVE_READERS: packs.setdefault((k["client"], k.get("id")), []).append(v)
     for group in packs.values():   # P3.5: a torrent with several files goes as a whole or not at all, and its rows say which
         if len(group) < 2: continue
         hold, stay, why_not = pack_plan(group, ignored); size = sum(v["size"] for v in group if v["path"] in hold)
@@ -1481,7 +1662,8 @@ def about(c):
         if not os.path.isdir(r): health.append({"level": "warn", "text": f"Scan root {r} is not mounted or not a folder."})
     errs = errors_recent()
     health.append({"level": "warn", "text": f"{len(errs)} error{'s' if len(errs) != 1 else ''} in the last 24 hours; the newest: {errs[-1]['text'][:120]}"} if errs else {"level": "ok", "text": "No errors in the last 24 hours."})
-    for name, st_ in sorted(client_status().items()): health.append({"level": "ok" if st_["ok"] else "warn", "text": f"{name}: {st_['note']}" if st_["ok"] else f"{name} could not be read: {st_['note']}"})
+    for name, st_ in sorted(client_status().items()): health.append({"level": "ok" if st_["ok"] and not st_.get("warn") else "warn", "text": f"{name}: {st_['note']}" if st_["ok"] else f"{name} answered, but {st_['note']}" if st_.get("answered") else f"{name} could not be read: {st_['note']}"})
+    if (unk := clients_unknown()): health.append({"level": "warn", "text": "No file in the download folders is called free, and none of them is offered for a fix, until a scan hears from every download client: " + "; ".join(w for w, _ in unk) + "."})   # #43
     au = auditarr_status()
     if au: health.append({"level": "ok", "text": f"Auditarr: {au['note']}; its trash is left alone."} if au["ok"] else {"level": "warn", "text": f"Auditarr could not be read: {au['note']}. Files it changed are explained less precisely until it answers."})
     px = plex_status()
@@ -1534,7 +1716,8 @@ def digest(c, now=None, hours=26):
         lines.append(f"Holding bin: {_files(len(h['items']))}, {h['bytes_h']}" + (f"; {soon} will be deleted for good within a day" if soon else ""))
     if last and last["note"] != "ok": trouble.append("the last scan failed")
     elif last and now - last["finished"] > 2 * 86400: trouble.append("the last scan is more than two days old")
-    trouble += [f"{name} could not be read" for name, st_ in sorted(s["clients"].items()) if not st_["ok"]] + (["Auditarr could not be read"] if s["auditarr"] and not s["auditarr"]["ok"] else []) + (["Plex could not be read"] if s["plex"] and not s["plex"].get("ok") else [])
+    trouble += [f"{name}'s folders are not folders Dedupearr can see" if st_.get("answered") else f"{name} could not be read" for name, st_ in sorted(s["clients"].items()) if not st_["ok"]] + (["Auditarr could not be read"] if s["auditarr"] and not s["auditarr"]["ok"] else []) + (["Plex could not be read"] if s["plex"] and not s["plex"].get("ok") else [])
+    trouble += [sh for _, sh in clients_unknown() if sh != "no client connected" and not any(sh.startswith(n) for n, st_ in s["clients"].items() if not st_["ok"])]   # #43: a client an arr uses that was not asked
     errs = errors_recent()
     if errs: trouble.append(f"{len(errs)} error{'s' if len(errs) != 1 else ''} in the last 24 hours")
     lines.append("Trouble: " + "; ".join(trouble) if trouble else "No errors since yesterday")
@@ -1891,7 +2074,7 @@ def test_connection(name):
             except ValueError as e: return False, f"Plex did not give its libraries: {plex_error(e)}."
             return True, f"Plex answered: {len(secs)} librar{'y' if len(secs) == 1 else 'ies'}" + (f" ({', '.join(s['title'] for s in secs)[:120]})" if secs else "") + "."
         if name in READERS:
-            cfg = CLIENTS[name] if CLIENTS[name]["url"] else ACTIVE.get(name)
+            cfg = CLIENTS[name] if CLIENTS[name]["url"] else active_cfg(name)   # #46: after a restart, the address the last scan used
             if not cfg or not cfg.get("url"): return False, f"{name} has no address yet, and none of your arrs lists it. Type it above and press Save first."
             before = dict(CLIENT_STATUS.get(name) or {}); had = name in CLIENT_STATUS
             try: got = READERS[name](cfg, 15); n = CLIENT_STATUS.get(name, {}).get("n", 0)

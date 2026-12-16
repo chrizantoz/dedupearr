@@ -245,4 +245,66 @@ check("lock: a file the scan never recorded is refused before the lock looks at 
 check("lock: none of those refused paths ever reached the lock", looked == [], looked)
 os.remove(STRAY)
 d.FIX_MODE = "dryrun"
+# ---- #43 (2026-12-16): right before any move, every client is asked again, live, not only the one named on the row. One that does not answer,
+# a torrent the scan did not see, or a client whose folders are not seen here stops the fix and the file stays where it is
+d.FIX_MODE = "on"; TV = os.path.join(DATA, "torrents", "tv"); FR = [os.path.join(TV, f"Nobody.Knows.free{k}.mkv") for k in (1, 2)]
+for k, b in enumerate(FR): fake_disk.blob(b, 2, f"unique-free{k}")
+SOLO = fake_disk.blob(os.path.join(TV, "Solo.Show.S01E01.1080p-GRP.mkv"), 4, "solo-e1"); SOLO_LIB = fake_disk.blob(os.path.join(DATA, "media", "tv", "Solo Show", "Season 01", "Solo Show - S01E01.mkv"), 4, "solo-e1")
+with open(SOLO_LIB, "r+b") as fh: fh.seek(100); fh.write(b"tagged-in-place")   # header differs: the download only waits for seeding, then a remove
+TS0 = {"id": "solo", "name": "Solo.Show.S01E01.1080p-GRP", "save_path": TV, "files": [os.path.basename(SOLO)], "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "tv"}
+world["deluge"].append(dict(TS0)); d.scan(now=now); n_rm = len(world["_removed"])
+check("remove fix test world: two orphans with a button that ride with 'Move all shown', and a torrent past the rule", all(row(b)["fix_kind"] == "bin" and row(b)["bulk"] for b in FR) and row(SOLO)["fix_kind"] == "remove", [row(b)["fix_kind"] for b in FR] + [row(SOLO)["code"], row(SOLO)["fix_kind"]])
+url = d.CLIENTS["Deluge"]["url"]; d.CLIENTS["Deluge"]["url"] = "http://127.0.0.1:9/deluge"; code, obj = d.ui_fix(c, FR[0]); code2, obj2 = d.ui_fix_all(c, FR); d.CLIENTS["Deluge"]["url"] = url
+check("holding bin: Deluge not answering at fix time stops even an orphan whose row names no client, and the answer names Deluge", code == 502 and "Deluge did not answer just now" in obj["error"] and "Nothing was changed" in obj["error"] and os.path.exists(FR[0]), (code, obj))
+check("holding bin: 'Move all shown' moves nothing while a client does not answer, and says why for each file", code2 == 200 and obj2["done"] == 0 and all(os.path.exists(b) for b in FR) and all("Deluge did not answer" in k["error"] for k in obj2["skipped"]), obj2)
+LATE = {"id": "late1", "name": "Nobody.Knows.free1", "save_path": TV, "files": [os.path.basename(FR[0])], "state": "Seeding", "ratio": 3.0, "seeding_time": 30 * 86400, "label": "tv"}
+world["deluge"].append(LATE); code, obj = d.ui_fix(c, FR[0]); world["deluge"].remove(LATE)
+check("holding bin: a torrent added since the scan holds the orphan now (even one past the rule): it stays, and the answer says so", code == 409 and "Deluge now holds this file" in obj["error"] and os.path.exists(FR[0]) and len(world["_removed"]) == n_rm, (code, obj))
+UNS = dict(LATE, id="unseen1", save_path="/somewhere/else"); world["deluge"].append(UNS); code, obj = d.ui_fix(c, FR[0]); world["deluge"].remove(UNS)
+check("holding bin: Deluge listing a file of the orphan's name in a folder not seen here stops the move", code == 409 and "cannot see" in obj["error"] and os.path.exists(FR[0]), (code, obj))
+saved_sp = [(t, t["save_path"]) for t in world["deluge"]]
+for t in world["deluge"]: t["save_path"] = t["save_path"].replace(f"{DATA}/torrents", "/downloads")
+code, obj = d.ui_fix(c, FR[0]); code2, obj2 = d.ui_fix(c, SOLO)
+for t, sp in saved_sp: t["save_path"] = sp
+check("remove fix and holding bin: Deluge answering in folders not seen here (path map gone) stops both, and names CLIENT_PATH_MAP",
+      code == 502 and code2 == 502 and "none of its folders" in obj["error"] and "CLIENT_PATH_MAP" in obj2["error"] and os.path.exists(FR[0]) and os.path.exists(SOLO) and len(world["_removed"]) == n_rm, (code, obj, code2, obj2))
+sab = next(e for e in world["downloadclients"]["sonarr"] if e["implementation"] == "Sabnzbd"); sab0 = json.loads(json.dumps(sab)); sab["enable"] = False; next(f for f in sab["fields"] if f["name"] == "port")["value"] = 9
+r = row(P["sab_done"]); code, obj = d.ui_fix(c, P["sab_done"]); sab.clear(); sab.update(sab0)
+check("remove fix: the usenet client that held the file at the scan is switched off in Sonarr and silent now: its job is not taken as gone, nothing moves",
+      r["fix_kind"] == "remove" and code == 409 and "SABnzbd held this file at the last scan" in obj["error"] and os.path.exists(P["sab_done"]), (r["fix_kind"], code, obj))
+# ---- #44 (2026-12-16): a second torrent on the same file. Removing the one past the rule would leave the other (private, ratio 0.1) without its file
+XS = dict(TS0, id="xseed", name=TS0["name"] + " (cross-seed)", ratio=0.1, seeding_time=86400, private=True); world["deluge"].insert(0, XS)
+code, obj = d.ui_fix(c, SOLO)
+check("remove fix: a cross-seed added since the scan is seen at fix time: nothing moves and no torrent is removed", code == 409 and "Deluge now holds this file" in obj["error"] and os.path.exists(SOLO) and len(world["_removed"]) == n_rm and any(t["id"] == "solo" for t in world["deluge"]), (code, obj))
+d.scan(now=now); r = row(SOLO); code, obj = d.ui_fix(c, SOLO)
+check("remove fix: scanned with both torrents, the row waits for the private one and pressing anyway changes nothing", not r["fixable"] and r["client"]["id"] == "xseed" and code == 400 and "still seeding" in obj["error"] and os.path.exists(SOLO) and len(world["_removed"]) == n_rm, (r["fixable"], code, obj))
+XS.update(ratio=2.5, seeding_time=30 * 86400, private=False); d.scan(now=now); r = row(SOLO); code, obj = d.ui_fix(c, SOLO)
+check("remove fix: both past the rule, still one file for two torrents: no button, and a press is refused in words with nothing moved", r["removable"] and not r["fixable"] and code == 400 and "2 torrents share this file" in obj["error"] and os.path.exists(SOLO) and len(world["_removed"]) == n_rm, (r["wait"], code, obj))
+world["deluge"].remove(XS)
+QP = os.path.join(TV, "Quad.Show.S01.1080p-GRP"); QL = os.path.join(DATA, "media", "tv", "Quad Show", "Season 01"); Q = {k: os.path.join(QP, f"Quad.Show.S01E0{k}.mkv") for k in (1, 2)}
+for k in (1, 2):
+    fake_disk.blob(Q[k], 3 + k, f"quad-e{k}"); ql = fake_disk.blob(os.path.join(QL, f"Quad Show - S01E0{k}.mkv"), 3 + k, f"quad-e{k}")
+    with open(ql, "r+b") as fh: fh.seek(100); fh.write(b"tagged-in-place")   # header differs: a remove, not a relink
+TQ = {"id": "quad", "name": "Quad.Show.S01.1080p-GRP", "save_path": TV, "files": [os.path.relpath(Q[k], TV) for k in (1, 2)], "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "tv"}
+TQX = dict(TQ, id="quad-x", name="Quad.Show.S01E02.1080p-GRP", files=[TQ["files"][1]]); world["deluge"] += [TQ, TQX]; d.scan(now=now); r = row(Q[1]); code, obj = d.ui_fix(c, Q[1])
+check("pack: another torrent also holds one file of the season pack: the pack row has no button, says why, and a press moves nothing",
+      r["code"] == "DUPLICATE_HEADER" and not r["fixable"] and "cross-seeding" in r["wait"] and code == 409 and "cross-seeding" in obj["error"] and all(os.path.exists(q) for q in Q.values()) and len(world["_removed"]) == n_rm, (r["code"], r["wait"], code, obj))
+world["deluge"] = [t for t in world["deluge"] if t["id"] not in ("quad", "quad-x")]
+# ---- #46 (2026-12-16): after a restart, a client found only through an arr is still asked at the address the last scan used
+url = d.CLIENTS["Deluge"]["url"]; d.CLIENTS["Deluge"]["url"] = ""; d.scan(now=now); r = row(SOLO); plan = d.kv_get(c, "client_plan")
+check("restart: Deluge found through Sonarr is read, and the stored plan keeps its address but never a password", r["fixable"] and r["fix_kind"] == "remove" and "/deluge" in plan and "password" not in plan and '"test"' not in plan.replace('"user": "test"', ""), (r["fixable"], plan))
+d.ACTIVE.clear(); T = next(t for t in world["deluge"] if t["id"] == "solo"); T.update(ratio=0.05, seeding_time=86400)   # Deluge lost its counters meanwhile
+code, obj = d.ui_fix(c, SOLO)
+check("restart: the torrent's ratio fell since the scan: Deluge is asked again (not taken as gone) and nothing moves", code == 409 and "seeding rule" in obj["error"] and os.path.exists(SOLO) and len(world["_removed"]) == n_rm, (code, obj))
+T.update(ratio=TS0["ratio"], seeding_time=TS0["seeding_time"]); saved_dc = json.loads(json.dumps(world["downloadclients"])); world["downloadclients"]["sonarr"] = [e for e in world["downloadclients"]["sonarr"] if e["implementation"] != "Deluge"]; d.ACTIVE.clear()
+code, obj = d.ui_fix(c, SOLO); world["downloadclients"] = saved_dc; d.CLIENTS["Deluge"]["url"] = url
+check("restart: with no arr listing Deluge any more, the address the last scan used is asked, and Deluge is told to remove the torrent (files kept)",
+      code == 200 and not os.path.exists(SOLO) and world["_removed"][n_rm:] == [("solo", False)], (code, obj, world["_removed"][n_rm:]))
+# ---- #43 (2026-12-16): a relink keeps the client seeding, but never while a client is still writing the file
+TW = fake_disk.blob(os.path.join(TV, "Twin.Show.S01E01.1080p-GRP.mkv"), 3, "twin-e1"); fake_disk.blob(os.path.join(DATA, "media", "tv", "Twin Show", "Season 01", "Twin Show - S01E01.mkv"), 3, "twin-e1")
+TT = {"id": "twin", "name": "Twin.Show.S01E01.1080p-GRP", "save_path": TV, "files": [os.path.basename(TW)], "state": "Seeding", "ratio": 0.2, "seeding_time": 86400, "label": "tv"}
+world["deluge"].append(TT); d.scan(now=now); r = row(TW); TT["finished"] = False; code, obj = d.ui_fix(c, TW); TT.pop("finished")
+check("relink: a client that is downloading the file again right now (the scan said finished) stops the relink, and nothing changes",
+      r["fix_kind"] == "relink" and code == 409 and "downloading this file right now" in obj.get("error", "") and os.path.exists(TW) and os.lstat(TW).st_nlink == 1, (r["fix_kind"], code, obj))
+d.FIX_MODE = "dryrun"
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

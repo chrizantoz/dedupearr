@@ -31,5 +31,9 @@ for n in range(N):
         if not i["plain"].endswith(".") or "None" in i["plain"] or "nan" in i["plain"].lower(): bad += 1; print(f"FAIL round {n}: sentence broke: {i['plain'][-80:]!r}")
         if i["client_text"] and ("None" in i["client_text"] or "nan" in i["client_text"]): bad += 1; print(f"FAIL round {n}: client line broke: {i['client_text']!r}")
     if S["now_bytes"] > S["reclaim_bytes"] + S["decide_bytes"]: bad += 1; print(f"FAIL round {n}: 'can go now' exceeds the waste")
+    down = [k for k, v in d.CLIENT_STATUS.items() if k in d.CLIENTS and not v.get("ok")]; down_rounds = globals().get("down_rounds", [0]); down_rounds[0] += 1 if down else 0
+    if down and any(i["kind"] == "download" and (i["removable"] or i["fixable"] or i["bulk"]) for i in S["items"]): bad += 1; print(f"FAIL round {n}: {down} not read, yet a download is called free or has a button")   # 2026-12-16: not known is not free
+    if any(i.get("unknown") and (i["removable"] or i["fixable"] or i["bulk"]) for i in S["items"]): bad += 1; print(f"FAIL round {n}: a row that says it is not known still has a button")
 print(f"Plex was read in full in {globals().get('plex_rounds', [0, 0])[0]} rounds and refused as incomplete in {globals().get('plex_rounds', [0, 0])[1]}")
+print(f"A download client was not read in full in {globals().get('down_rounds', [0])[0]} rounds (no download may then be free)")
 print(f"\n{N} rounds of wounded client answers, {crashed} crash(es), {bad} broken rule(s)"); sys.exit(1 if bad or crashed else 0)

@@ -33,7 +33,7 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("the arr's import queue ignored", 'elif (aq := queue_for(r["path"], queue)) and code in', 'elif (aq := None) and code in'),
     ("remove fix deletes the torrent's files", '"core.remove_torrent", [ci["id"], False]', '"core.remove_torrent", [ci["id"], True]'),
     ("remove fix trusts last night's scan", 'if not seeding_done(cur): return 409', 'if False: return 409'),
-    ("remove fix ignores the torrent's other files", 'if others: return remove_pack(c, v, torrent, [path] + others, why, now)', 'if False: return 1'),
+    ("remove fix ignores the torrent's other files", 'if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)', 'if False: return 1'),
     ("remove fix takes a pack although one file is in no library", 'if odd: return [], 0,', 'if False: return [], 0,'),
     ("remove fix leaves half a pack in the bin when a later file cannot move", 'if code != 200: return back(f"one file of the torrent', 'if code != 200: return code, obj; back(f"one file of the torrent'),
     ("holding bin move ignores the lock Auditarr holds", 'if _lock_theirs(info, age): raise FileBusy(_lock_sentence(info))', 'if False: raise FileBusy(_lock_sentence(info))'),
@@ -48,7 +48,7 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("client reader: rTorrent ratio read as a whole number", '"ratio": _num(ratio) / 1000', '"ratio": _num(ratio)'),
     ("client reader: Transmission's own 'finished' trusted", 'done = _num(t.get("percentDone")) >= 1 and _num(t.get("leftUntilDone")) == 0', 'done = t.get("isFinished") is True'),
     ("client reader: a switched-off client reported as broken", 'if name in soft:   # switched off in the arr', 'if False:   # switched off in the arr'),
-    ("client discovery from the arrs ignored", 'clients = {}; found = read_arr_clients();', 'clients = {}; found = [];'),
+    ("client discovery from the arrs ignored", 'clients = {}; arr_down = []; found = read_arr_clients(arr_down);', 'clients = {}; arr_down = []; found = [];'),
     ("remove fix moves a file rTorrent still holds", 'if no_remove_call(ci): return 409, {"error": no_remove_sentence(ci)}', 'if False: return 409, {}'),
     ("extras called something to decide", 'if code == "DOWNLOAD_UNMATCHED" and not (is_usenet(ci) and ci.get("finished")) and (xk := extra_kind(r["path"])):', 'if False and (xk := ""):'),
     ("settings: the container's value no longer wins", 'if _envset(name) or (SETTABLE[name][0].startswith("conn:") and group_locked(name)): return', 'if False: return'),
@@ -70,6 +70,16 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("Plex: a library folder Plex never looks in is not named", 'return "NOT_IN_PLEX_FOLDER", f"no Plex library looks in this folder', 'return None, f"no Plex library looks in this folder'),
     ("Plex: the token sent in the address", 'j = http_json(PLEX_URL + path, headers=h, timeout=timeout)', 'j = http_json(PLEX_URL + path + ("&" if "?" in path else "?") + "X-Plex-Token=" + PLEX_TOKEN, headers=h, timeout=timeout)'),
     ("Plex: verdicts although Plex's folders are not folders seen here (path map missing)", 'if folders and not any(os.path.isdir(f) for f, _ in folders):', 'if False:'),
+    # 2026-12-16: no client saying anything about a file means "not known", never "nothing holds it" (a client down, a cross-seed, a path map missing, a restart)
+    ("client down: a client not heard from counts as 'nothing holds it'", 'def unknown_for(path, ctx):\n', 'def unknown_for(path, ctx):\n    return []\n'),
+    ("client reader: a second torrent on one file replaces the first (cross-seeding)", 'out.setdefault(key, []).append(info)', 'out[key] = [info]'),
+    ("client reader: a client answering in folders Dedupearr cannot see called fine (path map missing)", 'if got and not seen:   #', 'if False:   #'),
+    ("remove fix and holding bin go on while a client does not answer", 'if not must: continue\n                raise NotNow(', 'continue\n                raise NotNow('),
+    ("holding bin moves an orphan a torrent holds since the scan", 'if (err := changed_now(v["path"], v, fresh, "bin")): return 409', 'if False: return 409'),
+    ("remove fix ignores a torrent added since the scan", 'if new: return f"{new[0][\'client\']} now holds this file', 'if False: return f"{new[0][\'client\']} now holds this file'),
+    ("remove fix takes a pack although another torrent shares one of its files", 'if shared: return [], 0, f"another torrent also holds', 'if False: return [], 0, f"another torrent also holds'),
+    ("remove fix forgets a client found through an arr after a restart", 'saved = _saved_plan().get(kind) or {}', 'saved = {}'),
+    ("relink goes on while a client downloads the file right now", 'if (err := changed_now(path, v, fresh, "relink")): return 409', 'if False: return 409'),
 ]
 arg = sys.argv[1] if len(sys.argv) > 1 else str(datetime.date.today().timetuple().tm_yday % len(MUTANTS))
 todo = MUTANTS if arg == "all" else [] if arg == "anchors" else [MUTANTS[int(arg) % len(MUTANTS)]]

@@ -25,6 +25,24 @@ check("usenet job SABnzbd failed: names SABnzbd, says usenet does not seed, neve
 for cl in ("rTorrent", "Transmission"):
     s = d.no_remove_sentence({"client": cl})
     check(f"{cl} cannot be told to remove: the sentence says so, says what to do there and what happens next", f"remove the torrent in {cl}".lower() in s.lower() and "keep its files" in s and "next scan" in s and s.endswith(".") and not CODE.search(s), s)
+# 2026-12-16: a download nobody can call free (a client not heard from, its folders not seen here, a client that cannot be read) and one file that
+# several torrents share say so in words, on the row and in the refused fix
+WHY = [d.unknown_for("/x", {"unknown": [("Deluge could not be read in the last scan", "Deluge was not read")]}), d.unknown_for("/x", {"unknown": [("Radarr also uses Flood, which Dedupearr cannot read yet (switch it off in Radarr if you no longer use it)", "Flood cannot be read")]}),
+       d.unknown_for("/x/a.mkv", {"unseen_files": {"a.mkv": "Deluge"}})]
+DEL = {"client": "Deluge", "name": "x", "state": "seeding", "ratio": 0.02, "seeding_days": 2, "finished": True, "id": "a", "private": True}; DEL2 = dict(DEL, id="b", ratio=2.5, seeding_days=30, private=False)
+for code in sorted(set(d.FIXABLE) | {"DOWNLOAD_UNMATCHED"}):
+    for k, why in enumerate(WHY):
+        for ci in (None, DEL):
+            v = {"code": code, "path": "/data/torrents/tv/Show.S01E01.mkv", "size": 4_200_000_000, "twin": "/data/media/tv/Show/Show - S01E01.mkv", "kind": "recycle" if code == "BIN_OLD" else "download", "client": ci, "unknown": {"why": "; ".join(w for w, _ in why), "short": why[0][1]}}
+            s_ = d.sentence(v); kind, steps, _ = d.plan_fix(v)
+            ok = (not CODE.search(s_) and s_.endswith(".") and "/data/" not in s_ and ".mkv" not in s_ and (code in ("BIN_OLD", "ORPHAN") or "not known" in s_)
+                  and (code in ("BIN_OLD", "DOWNLOAD_UNMATCHED") or (kind is None and "not known" in steps[0] and steps[0].endswith(".") and not CODE.search(steps[0]))))
+            check(f"{code}, not known ({why[0][1]}, {'held' if ci else 'no holder'}): the row and the refused fix say why in words", ok, (s_, kind, steps))
+for code in ("DUPLICATE_HEADER", "LEFTOVER", "DOWNLOAD_OTHER_RELEASE"):
+    v = {"code": code, "path": "/data/torrents/tv/Show.S01E01.mkv", "size": 1_000_000, "twin": None, "kind": "download", "client": DEL, "holders": [DEL, DEL2], "removable": False}; s_ = d.sentence(v); kind, steps, _ = d.plan_fix(v)
+    check(f"{code}, shared by two torrents: the row says another torrent shares the file, the refused fix says why", "1 other torrent shares this file" in s_ and s_.endswith(".") and not CODE.search(s_) and kind is None and steps[0].endswith("."), (s_, steps))
+    v = dict(v, client=DEL2, holders=[DEL2, dict(DEL2, id="c")], removable=True); s_ = d.sentence(v); kind, steps, _ = d.plan_fix(v)
+    check(f"{code}, shared by two torrents both past the rule: can go by the rule, but the fix says to remove both in the client first", "past your rule too" in s_ and kind is None and "2 torrents share this file" in steps[0] and "keep their files" in steps[0] and steps[0].endswith(".") and not CODE.search(steps[0]), (s_, steps))
 # P2.5: the two Plex sentences, word for word
 check("Outside Plex's folders: says what it is, what would change it, and that nothing is wasted",
       d.sentence({"code": "NOT_IN_PLEX_FOLDER", "size": 1, "twin": None}) == "In your library, but in a folder no Plex library looks in, so Plex never shows it. Add this folder to a Plex library, or move the file into a folder Plex already has, and it appears. No space is wasted; press Ignore if this folder is meant to stay out of Plex.", d.sentence({"code": "NOT_IN_PLEX_FOLDER", "size": 1, "twin": None}))
