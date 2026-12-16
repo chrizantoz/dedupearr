@@ -81,4 +81,13 @@ r11 = post("/api/fix_all", {"paths": ["/data/x.mkv"]}); check("'Move all' is ref
 r12 = post("/api/purge", {}); check("'Delete all now' without sure=true is refused in words", r12[0] == 400 and "for good" in str(r12[1]), r12)
 r13 = post("/api/purge", {"sure": True}); check("'Delete all now' on an empty holding bin says it is already empty", r13[0] == 200 and "already empty" in str(r13[1]), r13)
 check("after a done fix, a page refresh that fails is not shown as a failed fix", "The page could not refresh itself just now" in _ui)
+# 2026-12-16: a change must be JSON from Dedupearr's own page. The page sends every change through post(), which says JSON; nothing else posts
+import re  # noqa: E402
+_posts = re.findall(r"fetch\([^)]*method:\s*'POST'[^)]*\)", _ui); _writes = re.findall(r"method:\s*['\"](?:POST|PUT|PATCH|DELETE)", _ui, re.I)
+check("the page sends every change as JSON through its one post helper, and has no form that posts", len(_posts) == len(_writes) == 1 and "'Content-Type':'application/json'" in _posts[0] and "<form" not in _ui.lower() and "sendBeacon" not in _ui, _posts)
+def _raw(p, data, headers):
+    try: return urllib.request.urlopen(urllib.request.Request(base + p, data=data, headers=headers, method="POST"), timeout=10).status
+    except urllib.error.HTTPError as e: return e.code
+check("a change sent the way the page sends it (JSON, from the page's own address) is taken", _raw("/api/unignore", b'{"path": "/data/x.mkv"}', {"Content-Type": "application/json", "Origin": base}) == 200)
+check("the same change as text/plain from another site is refused", _raw("/api/unignore", b'{"path": "/data/x.mkv"}', {"Content-Type": "text/plain", "Origin": "https://evil.example"}) == 415)
 srv.shutdown(); _mock.shutdown(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

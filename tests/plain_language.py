@@ -1,6 +1,6 @@
 """Every sentence a person reads is plain: no raw codes, no paths in the sentence itself, ends with a full stop, says what happens next.
 Run: python tests/plain_language.py   Exit 1 on failure."""
-import os, re, sys, tempfile, atexit, shutil
+import os, re, sys, time, tempfile, atexit, shutil
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT)
 os.environ.update(CONFIG_DIR=tempfile.mkdtemp(prefix="dedupearr-pl-"), SCAN_ROOTS="/nonexistent")
 atexit.register(shutil.rmtree, os.environ["CONFIG_DIR"], ignore_errors=True)   # removed when the test ends (#36)
@@ -41,6 +41,29 @@ check("friendly title: arr tags dropped", d.friendly_title("/x/Scary Movie (2026
 check("title key: scene name and arr name agree", d.title_key("/x/Scary.Movie.2026.1080p.BluRay.x264-EniaHD.mkv") == d.title_key("/x/Scary Movie (2026) {tmdb-1273221} - {edition-Theatrical Cut} [Bluray-1080p][EAC3 7.1][x264]-playHD.mkv") == "scary movie 2026")
 check("title key: episodes", d.title_key("/x/Shogun.S01E05.1080p.WEB.mkv") == "shogun s01e05" and d.same_title(d.title_key("/x/Isekai Maou - E04 [BD 1080p].mkv"), d.title_key("/x/Isekai Maou (2018) - S01E04 - Name.mkv")) and d.same_title(d.title_key("/x/Bleach.S17E46.1080p.mkv"), d.title_key("/x/Bleach (2004) - S17E46 - 412 - THE END.mkv")))
 check("title key: different years or episodes do not match", not d.same_title(d.title_key("/x/Heat.1995.mkv"), d.title_key("/x/Heat.2024.mkv")) and not d.same_title("shogun s01e05", "shogun s01e06"))
+# 2026-12-16: 'Different release in library' (it offers to remove the download, in bulk too) matched another show of the same name, because an
+# episode's year was dropped, and another episode, because a number without a season matched on its last digits
+tk = lambda n: d.title_key("/x/" + n)
+for a, b, why in (("Doctor.Who.1963.S01E01.DVDRip.mkv", "Doctor Who (2005) - S01E01 - Rose.mkv", "Doctor Who 1963 is not Doctor Who (2005)"),
+                  ("Battlestar.Galactica.1978.S01E01.mkv", "Battlestar Galactica (2003) - S01E01 - 33.mkv", "Battlestar Galactica 1978 is not the one of 2003"),
+                  ("One.Piece.E04.1080p.mkv", "One Piece (1999) - S01E104 - Name.mkv", "E04 is not S01E104"), ("One.Piece.E04.1080p.mkv", "One Piece (1999) - S05E04 - Name.mkv", "E04 is not S05E04"),
+                  ("One.Piece.E104.1080p.mkv", "One Piece (1999) - S05E04 - Name.mkv", "the absolute E104 is not S05E04"), ("One.Piece.E04.mkv", "One.Piece.E104.mkv", "E04 is not E104"),
+                  ("Show.S01E04.mkv", "Show - S01E14 - Name.mkv", "S01E04 is not S01E14"), ("Show.S01E04.mkv", "Show - S02E04 - Name.mkv", "S01E04 is not S02E04"),
+                  ("Heat.1995.mkv", "Heat (2024) {tmdb-1}.mkv", "a film of another year"), ("S01E01.1080p.mkv", "1923 (2022) - S01E01 - Name.mkv", "a name without a show")):
+    check(f"title match: {why}", not d.same_title(tk(a), tk(b)) and not d.same_title(tk(b), tk(a)), (tk(a), tk(b)))
+for a, b, why in (("Doctor.Who.2005.S01E01.720p.HDTV.mkv", "Doctor Who (2005) - S01E01 - Rose.mkv", "the same year on both"), ("Doctor.Who.S01E01.720p.mkv", "Doctor Who (2005) - S01E01 - Rose.mkv", "a year on one side only"),
+                  ("Isekai Maou - E04 [BD 1080p].mkv", "Isekai Maou (2018) - S01E04 - Name.mkv", "a number without a season is that episode of season 1"),
+                  ("One.Piece.E104.1080p.mkv", "One Piece (1999) - S01E104 - Name.mkv", "a three-digit number without a season, in season 1"), ("Show.S1E4.mkv", "Show - S01E04 - Name.mkv", "S1E4 is S01E04"),
+                  ("1923.S01E01.1080p.mkv", "1923 (2022) - S01E01 - Name.mkv", "a show named by a year"), ("Bleach.S17E46.1080p.mkv", "Bleach (2004) - S17E46 - 412 - THE END.mkv", "Bleach"),
+                  ("Scary.Movie.2026.1080p.BluRay.x264-EniaHD.mkv", "Scary Movie (2026) {tmdb-1273221} - {edition-Theatrical Cut} [Bluray-1080p]-playHD.mkv", "a film and its year")):
+    check(f"title match still finds: {why}", d.same_title(tk(a), tk(b)) and d.same_title(tk(b), tk(a)), (tk(a), tk(b)))
+c = d.db(); now = time.time(); L, T = "/data/media/tv/", "/data/torrents/tv/"   # the verdict itself, on a small database (sizes differ: nothing is identical)
+for path, kind, size in ((L + "Doctor Who (2005)/Season 01/Doctor Who (2005) - S01E01 - Rose.mkv", "library", 5000), (T + "Doctor.Who.1963.S01E01.DVDRip.mkv", "download", 3000), (T + "Doctor.Who.2005.S01E01.720p.HDTV.mkv", "download", 4000),
+                         (L + "One Piece (1999)/Season 05/One Piece (1999) - S05E04 - Name.mkv", "library", 6000), (L + "One Piece (1999)/Season 01/One Piece (1999) - S01E104 - Name.mkv", "library", 6100), (T + "One.Piece.E04.1080p.mkv", "download", 2000)):
+    c.execute("INSERT INTO file(path,dev,ino,nlink,size,mtime,kind,seen) VALUES(?,?,?,?,?,?,?,?)", (path, 1, size, 1, size, now, kind, now))
+d.judge(c, now); code = {r["path"]: r["code"] for r in c.execute("SELECT path, code FROM verdict")}; c.close()
+check("verdict: Doctor Who 1963 beside Doctor Who (2005) stays a download without a match; the 2005 release is a different release", code[T + "Doctor.Who.1963.S01E01.DVDRip.mkv"] == "DOWNLOAD_UNMATCHED" and code[T + "Doctor.Who.2005.S01E01.720p.HDTV.mkv"] == "DOWNLOAD_OTHER_RELEASE", code)
+check("verdict: One Piece E04 beside S01E104 and S05E04 stays a download without a match", code[T + "One.Piece.E04.1080p.mkv"] == "DOWNLOAD_UNMATCHED", code)
 check("classify: recycle wins over library", d.classify("/data/media/.trash/tv/x.mkv") == "recycle")
 check("classify: downloads", d.classify("/data/torrents/movies/x.mkv") == "download" and d.classify("/mnt/user/downloads/complete/x.mkv") == "download")
 check("classify: library", d.classify("/data/media/movies/x.mkv") == "library" and d.classify("/data/tv/Show/x.mkv") == "library")

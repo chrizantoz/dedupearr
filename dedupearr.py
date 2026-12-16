@@ -670,25 +670,46 @@ def friendly_title(path):
     name = re.sub(r"\s*-\s*$", "", name)
     return re.sub(r"\s{2,}", " ", name) or os.path.basename(path)
 
+_YEAR = re.compile(r"\b(?:19|20)\d\d\b")
 def title_key(path):
     """A loose identity for 'same title': normalised words before the year (movies) or before SxxEyy (episodes), plus that year or episode.
-    'Scary.Movie.2026.1080p.BluRay.x264-EniaHD.mkv' and 'Scary Movie (2026) {tmdb-1273221} - {edition-Theatrical Cut} [Bluray-1080p]-playHD.mkv' -> 'scary movie 2026'."""
+    'Scary.Movie.2026.1080p.BluRay.x264-EniaHD.mkv' and 'Scary Movie (2026) {tmdb-1273221} - {edition-Theatrical Cut} [Bluray-1080p]-playHD.mkv' -> 'scary movie 2026'.
+    An episode's words leave the year out, so 'Bleach (2004) - S17E46' and 'Bleach.S17E46' are one show; the years it named ride along after
+    an '@' ('bleach s17e46@2004') for same_title to compare. Episode numbers are written whole and alike: S1E4 and S01E04 are 's01e04'.
+    None when the name has no year and no episode, or nothing before them to know the title by."""
     name = os.path.splitext(os.path.basename(path))[0]
-    norm = lambda t: " ".join(re.sub(r"\b(19|20)\d\d\b", " ", re.sub(r"[^a-z0-9]+", " ", t.lower())).split())   # the year is dropped from an episode's title part: 'Bleach (2004) - S17E46' and 'Bleach.S17E46' are one show
-    m = re.search(r"\b(s\d{1,2})[ ._-]?(e\d{1,3})\b", name, re.I)
-    if m: return norm(name[:m.start()]) + " " + m.group(1).lower() + m.group(2).lower()
-    m = re.search(r"(?<![a-z])(e\d{2,3})\b", name, re.I)   # anime style '- E04'
-    if m: return norm(name[:m.start()]) + " e?" + m.group(1).lower()[1:]
-    m = re.search(r"\b(19\d\d|20\d\d)\b", name)
-    if m and m.start() > 0: return norm(name[:m.start()]) + " " + m.group(1)   # a movie keeps its year: Heat 1995 is not Heat 2024
+    words = lambda t: re.sub(r"[^a-z0-9]+", " ", t.lower())
+    norm = lambda t: " ".join(_YEAR.sub(" ", words(t)).split())
+    m = re.search(r"\bs(\d{1,2})[ ._-]?e(\d{1,3})\b", name, re.I); ep = m and f"s{int(m.group(1)):02d}e{int(m.group(2)):02d}"
+    if not m:
+        m = re.search(r"(?<![a-z])e(\d{2,3})\b", name, re.I); ep = m and f"e?{int(m.group(1)):02d}"   # anime style '- E04': a number without a season
+    if m:
+        t = name[:m.start()]; years = ",".join(sorted(set(_YEAR.findall(words(t)))))
+        if not norm(t) and not years: return None   # 'S01E01.mkv' alone names no show; the folder may (judge asks it next)
+        return norm(t) + " " + ep + ("@" + years if years else "")
+    m = _YEAR.search(name)
+    if m and m.start() > 0 and norm(name[:m.start()]): return norm(name[:m.start()]) + " " + m.group(0)   # a movie keeps its year: Heat 1995 is not Heat 2024
     return None
 
+def _episode(ident):
+    """'s01e04' -> (1, 4); 'e?04' (no season) -> (None, 4); a film's year -> None."""
+    m = re.fullmatch(r"s(\d+)e(\d+)|e\?(\d+)", ident)
+    return None if not m else (int(m.group(1)), int(m.group(2))) if m.group(1) else (None, int(m.group(3)))
 def same_title(a, b):
+    """Do two title keys name one film or one episode? The same words, then the same year (a film) or the same episode. When both names of an
+    episode carry the show's year, the years must agree: Doctor Who 1963 is not Doctor Who 2005, though 'Bleach.S17E46' (no year) is still
+    'Bleach (2004) - S17E46'. Episode numbers are compared whole, never by their last digits, and a number without a season ('E04', anime)
+    stands for season 1 only: it is S01E04, never S01E104 or S05E04 (2026-12-16: both matched, and the verdict offers to remove the download)."""
     if not a or not b: return False
     if a == b: return True
-    ta, ea = a.rsplit(" ", 1); tb, eb = b.rsplit(" ", 1)
+    ta, ia = a.rsplit(" ", 1); tb, ib = b.rsplit(" ", 1)
     if ta != tb: return False
-    return ea.startswith("e?") and eb.endswith(ea[2:]) or eb.startswith("e?") and ea.endswith(eb[2:])   # 'E04' without a season matches S01E04
+    ea, _, ya = ia.partition("@"); eb, _, yb = ib.partition("@")
+    if ya and yb and not set(ya.split(",")) & set(yb.split(",")): return False   # both name the show's year, and no year is in both
+    pa, pb = _episode(ea), _episode(eb)
+    if not pa or not pb: return ea == eb   # films: the same year
+    season = lambda p: 1 if p[0] is None else p[0]   # absolute numbering starts with season 1
+    return pa[1] == pb[1] and season(pa) == season(pb)
 
 _EXTRA_NAME = re.compile(r"(?i)(?<![a-z])(nc ?op|nc ?ed|creditless|clean ?(opening|ending)|trailers?|teasers?|samples?|featurettes?|behind[ ._-]the[ ._-]scenes|deleted[ ._-]scenes?|making[ ._-]of|bd[ ._-]?menus?)(?![a-z])")
 _EXTRA_DIRS = {"extras", "extra", "featurettes", "trailers", "samples", "sample", "behind the scenes", "deleted scenes", "interviews", "bonus", "creditless", "menus", "nc"}
@@ -1544,6 +1565,9 @@ def send_digest(c=None):
 # TRUST_PROXY_AUTH=1, and with "no sign-in on my own network" (About tab or LOCAL_NO_LOGIN=1) a browser on your own network that
 # talks to the port directly (no reverse-proxy headers), so the domain asks and the home address does not.
 # One more door, for a machine: DIGEST_KEY lets Auditarr read /api/digest (and only that) with the key in a header (#39).
+# Changes (every POST, and Sign out) follow two more rules. Without a sign-in only your own network or the container itself may change
+# anything, the same rule as the settings (write_allowed). And a change must come from Dedupearr's own page: sent as JSON, and from a page
+# at Dedupearr's own address when the browser names one, so a web page elsewhere cannot make your browser change anything here (foreign_request).
 AUTH_USER, AUTH_PASSWORD = _env("AUTH_USER"), os.environ.get("AUTH_PASSWORD", "")
 TRUST_PROXY_AUTH = _env("TRUST_PROXY_AUTH", "0") == "1"
 LOCAL_NO_LOGIN_ENV = _env("LOCAL_NO_LOGIN", "")   # 1 / 0 = set on the container and wins; empty = the About tab decides
@@ -1552,7 +1576,44 @@ def digest_key_ok(path, headers):
     """True only for /api/digest with the right X-Digest-Key. A key under 16 characters is too easy to guess and counts as not set."""
     import hmac
     return len(DIGEST_KEY) >= 16 and path == "/api/digest" and hmac.compare_digest((headers.get("X-Digest-Key") or "").encode(), DIGEST_KEY.encode())
-PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP", "Forwarded", "CF-Connecting-IP", "CF-Ray", "True-Client-IP", "Via", "Tailscale-Funnel-Request")
+PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Forwarded-Port", "X-Forwarded-Server", "X-Forwarded-Scheme", "X-Forwarded-Ssl", "X-Real-IP",
+                 "X-Original-Forwarded-For", "X-Client-IP", "X-Cluster-Client-IP", "Forwarded", "Via", "CF-Connecting-IP", "CF-Ray", "CDN-Loop", "True-Client-IP", "Fastly-Client-IP",
+                 "Tailscale-Funnel-Request")
+def via_proxy(headers):
+    """Did a reverse proxy, tunnel or CDN pass this request on? Any of their headers counts, even an empty one (2026-12-16: only a header
+    with a value counted)."""
+    return any(headers.get(h) is not None for h in PROXY_HEADERS)
+def _addr(ip):
+    """The client address as an ipaddress object (an IPv4 address inside IPv6 unwrapped), or None when it is not an address."""
+    import ipaddress
+    try: a = ipaddress.ip_address((ip or "").split("%")[0])
+    except ValueError: return None
+    return getattr(a, "ipv4_mapped", None) or a
+def _hostport(value, url=False):
+    """(host, port or None) of a Host header ('example.com:8443', '[::1]:3092') or, with url=True, of an Origin or Referer (an http or https
+    address). The scheme's usual port counts as none (80 or 443 for a Host header, which does not say its scheme). None when it cannot be read."""
+    v = (value or "").strip()
+    if not v: return None
+    try:
+        u = urllib.parse.urlsplit(v if url else "//" + v); host, port, scheme = u.hostname, u.port, u.scheme.lower()
+    except ValueError: return None
+    if not host or (url and scheme not in ("http", "https")): return None
+    if port in (({"http": 80, "https": 443}[scheme],) if url else (80, 443)): port = None
+    return host, port
+def _loopback_name(hp):
+    if not hp: return False
+    a = _addr(hp[0]); return hp[0] == "localhost" or hp[0].endswith(".localhost") or bool(a and a.is_loopback)
+def from_this_machine(ip, headers):
+    """The container itself (or, with host networking, this machine): a loopback address, no proxy header, and nothing in the request that
+    names another address. A reverse proxy on the same machine that adds no header of its own still passes on what the browser said: the
+    domain it asked for (Host, unless the proxy rewrites it) and the page it came from (Origin, Referer). 2026-12-16: a loopback address alone
+    counted, so such a proxy let every visitor past the sign-in."""
+    a = _addr(ip)
+    if a is None or not a.is_loopback or via_proxy(headers): return False
+    for name in ("Host", "Origin", "Referer"):
+        v = headers.get(name)
+        if v is not None and not _loopback_name(_hostport(v, url=name != "Host")): return False
+    return True
 ROUTER_WARNING = "Only for a page your visitors reach from outside through a reverse proxy or tunnel (Nginx Proxy Manager, SWAG, Traefik, Caddy, Cloudflare Tunnel). If your router forwards this port straight to the app, leave it off: some routers make every outside visitor look like they are at home."
 AUTH_CACHE = {}
 def _pbkdf(password, salt): return hashlib.pbkdf2_hmac("sha256", (password or "").encode(), salt.encode(), 200_000).hex()
@@ -1586,14 +1647,39 @@ def local_no_login():
     try: return kv_get(c, "local_no_login") == "1"
     finally: c.close()
 def direct_local(ip, headers):
-    """A private, loopback or tailnet address AND none of the headers a reverse proxy, tunnel or CDN adds. Through a domain one of
-    them is always there, so the domain keeps asking even though the proxy sits on a private address."""
+    """A private or tailnet address AND none of the headers a reverse proxy, tunnel or CDN adds. Through a domain one of them is always
+    there, so the domain keeps asking even though the proxy sits on a private address. A loopback address counts only as the container
+    itself (from_this_machine), never as a proxy on the same machine."""
     import ipaddress
-    if any(headers.get(h) for h in PROXY_HEADERS): return False
-    try: a = ipaddress.ip_address((ip or "").split("%")[0])
-    except ValueError: return False
-    if getattr(a, "ipv4_mapped", None): a = a.ipv4_mapped
-    return a.is_private or a.is_loopback or (a.version == 4 and a in ipaddress.ip_network("100.64.0.0/10"))
+    a = _addr(ip)
+    if a is None or via_proxy(headers): return False
+    if a.is_loopback: return from_this_machine(ip, headers)
+    return a.is_private or (a.version == 4 and a in ipaddress.ip_network("100.64.0.0/10"))
+def own_addresses(headers):
+    """Where this request says Dedupearr was opened: the Host it came in on, the host a reverse proxy says it was asked for
+    (X-Forwarded-Host, Forwarded: host=), and PUBLIC_URL. A set of (host, port or None)."""
+    seen = [_hostport(headers.get("Host"))] + [_hostport(v) for v in (headers.get("X-Forwarded-Host") or "").split(",")]
+    seen += [_hostport(v) for v in re.findall(r'(?i)(?:^|[;,\s])host="?([^";,\s]+)', headers.get("Forwarded") or "")]
+    if PUBLIC_URL: seen.append(_hostport(PUBLIC_URL, url=True))
+    return {x for x in seen if x}
+def foreign_request(headers, need_json=True):
+    """Why a change must be refused before anything else, or None. A web page elsewhere can make your browser send a request here, with your
+    sign-in cookie or from inside your network (cross-site request forgery; 2026-12-16: a text/plain POST of {"sure": true} from another site
+    emptied the holding bin). So a change must say it is JSON, which another site cannot make a browser send without asking first (and
+    Dedupearr never says yes), and when the browser names the page it comes from (Origin, or Referer without it), that page must be at
+    Dedupearr's own address (own_addresses). -> (status, sentence) or None. need_json=False for the sign-in form and Sign out."""
+    if need_json and (headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":
+        return 415, "Dedupearr only takes a change from its own page, sent as JSON, so this one was refused and nothing changed."
+    if (headers.get("Sec-Fetch-Site") or "").strip().lower() in ("cross-site", "same-site"):
+        return 403, "Your browser says this change came from another web site, so it was refused and nothing changed. Make changes on Dedupearr's own page."
+    src = headers.get("Origin")
+    if src is None: src = headers.get("Referer")
+    if src is None: return None   # not a browser page (a script, a health check, Auditarr): nothing to compare
+    if _hostport(src, url=True) in own_addresses(headers): return None
+    try: u = urllib.parse.urlsplit(src.strip()); shown = f"{u.scheme}://{u.netloc}"[:100] if u.scheme in ("http", "https") and u.netloc else "another address"
+    except ValueError: shown = "another address"
+    return 403, (f"This change came from a page at {shown}, not at Dedupearr's own address, so it was refused and nothing changed. If that is the address you open "
+                 "Dedupearr at, set PUBLIC_URL to it on the container, or let your reverse proxy pass the Host header on.")
 def session_secret():
     c = db()
     try:
@@ -1760,13 +1846,29 @@ def save_settings(c, body, who):
     changed = sorted(k for k in set(new) | set(old) if new.get(k) != old.get(k))   # names only: a password never reaches the log
     record_action(c, "on", "settings", "settings", f"by {who or 'the page'}", "changed: " + ", ".join(changed)[:400] if changed else "nothing changed")
     return 200, {"ok": True, "note": ("Saved. The next scan uses it" + ("; press Scan now to see the change." if any(SETTABLE[k][0] == "rules" for k in changed) else ".")) if changed else "Nothing changed.", "settings": settings_view()}
-def settings_writable(ip, headers):
-    """May this request change settings? -> (yes, why not). With sign-in on, a signed-in person may. Without it, only a browser on your own
-    network talking to the port directly, like the first password: through a domain nobody may point your apps somewhere else."""
-    if SANDBOX: return False, "This is the public demo: its settings are fixed."
+def write_allowed(ip, headers, refusal):
+    """May this request change anything? -> (yes, why not). One rule for every change: with sign-in on, a signed-in person may (the request
+    has passed the sign-in by now). Without it, only a browser on your own network talking to the port directly, or the container itself,
+    like the first password: through a domain nobody may point your apps somewhere else, run a fix or empty the holding bin."""
     if auth_on(): return True, ""
     if direct_local(ip, headers): return True, ""
-    return False, "Settings can only be changed from your own network while the page has no sign-in. Turn on Protect the page (About tab) to change them from anywhere."
+    return False, refusal
+def settings_writable(ip, headers):
+    """May this request change settings? The rule of every change (write_allowed); on the public demo, never."""
+    if SANDBOX: return False, "This is the public demo: its settings are fixed."
+    return write_allowed(ip, headers, "Settings can only be changed from your own network while the page has no sign-in. Turn on Protect the page (About tab) to change them from anywhere.")
+_NO_SIGN_IN = " from your own network while the page has no sign-in. Turn on Protect the page (About tab) to {} from anywhere."
+WRITE_REFUSAL = {   # every change but the settings (above) and the password (its own rule): what the page says when write_allowed says no. 2026-12-16: fixes and the holding bin were open to anyone who reached the page
+    "/api/fix": "Fixes can only be run" + _NO_SIGN_IN.format("run them"), "/api/fix_all": "Fixes can only be run" + _NO_SIGN_IN.format("run them"),
+    "/api/purge": "The holding bin can only be emptied" + _NO_SIGN_IN.format("empty it"), "/api/restore": "Files can only be put back" + _NO_SIGN_IN.format("put them back"),
+    "/api/ignore": "Rows can only be hidden" + _NO_SIGN_IN.format("hide them"), "/api/unignore": "Rows can only be shown again" + _NO_SIGN_IN.format("show them"),
+    "/api/scan": "A scan can only be started" + _NO_SIGN_IN.format("start one") + " The nightly scan runs either way.",
+    "/api/setup/test": "Connections can only be tested" + _NO_SIGN_IN.format("test them"), "/api/local_login": "This setting can only be changed" + _NO_SIGN_IN.format("change it")}
+def change_allowed(path, ip, headers):
+    """May this request make the change at `path` (a key of WRITE_REFUSAL)? -> (yes, why not). The rule of the settings, except on the public
+    demo, where every button works on its fake disk."""
+    if SANDBOX: return True, ""
+    return write_allowed(ip, headers, WRITE_REFUSAL[path])
 
 def test_connection(name):
     """POST /api/setup/test: ask one arr or client with what is saved now (never with what a request sends). Reads only. -> (ok, sentence)"""
@@ -1872,23 +1974,32 @@ class Handler(SimpleHTTPRequestHandler):
         b = json.dumps(obj, default=str).encode(); self.send_response(code); self.send_header("Content-Type", "application/json")
         if cookie: self.send_header("Set-Cookie", cookie)
         self.send_header("Cache-Control", "no-store"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
+    MAX_BODY = 8 * 1024 * 1024   # 'Move all' sends at most 500 paths; nothing the page sends comes near this
     def _body(self):
-        n = int(self.headers.get("Content-Length") or 0)
-        try: return json.loads(self.rfile.read(n) or b"{}") if n else {}
-        except ValueError: return {}
+        """The request's JSON object: {} for an empty body, None when it is not a JSON object or is larger than anything the page sends
+        (2026-12-16: a list, a broken length or a huge body ended in an error or a hung request)."""
+        try: n = int(self.headers.get("Content-Length") or 0)
+        except ValueError: return None
+        if n < 0 or n > self.MAX_BODY: return None
+        if not n: return {}
+        try: b = json.loads(self.rfile.read(n))
+        except (ValueError, RecursionError): return None
+        return b if isinstance(b, dict) else None
     def _auth(self):
         """-> the user ('' when the page is open), or None when a sign-in is needed."""
         if not auth_on(): return ""
         ip = self.client_address[0]
         u = session_user(self.headers.get("Cookie"))
         if u: return u
-        if ip in ("127.0.0.1", "::1") and not any(self.headers.get(h) for h in PROXY_HEADERS): return "local"
+        if from_this_machine(ip, self.headers): return "local"   # the container itself (health checks, a page bot inside it), never a proxy on the same machine
         if direct_local(ip, self.headers) and local_no_login(): return "lan"
         if TRUST_PROXY_AUTH and (self.headers.get("Remote-User") or self.headers.get("X-Remote-User")): return self.headers.get("Remote-User") or self.headers.get("X-Remote-User")
         return None
-    def _login_page(self, bad=False):
-        b = LOGIN_HTML.replace("__ICON__", ICON_LINK).replace("__ERR__", '<p class="err">Wrong user or password.</p>' if bad else "").encode()
-        self.send_response(401 if bad else 200); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Cache-Control", "no-store")
+    def _login_page(self, bad=False, note="", code=None):
+        from html import escape
+        err = '<p class="err">Wrong user or password.</p>' if bad else f'<p class="err">{escape(note)}</p>' if note else ""
+        b = LOGIN_HTML.replace("__ICON__", ICON_LINK).replace("__ERR__", err).encode()
+        self.send_response(code or (401 if bad else 200)); self.send_header("Content-Type", "text/html; charset=utf-8"); self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
     def _redirect(self, to, cookie=None):
         self.send_response(303); self.send_header("Location", to); self.send_header("Cache-Control", "no-store")
@@ -1898,7 +2009,9 @@ class Handler(SimpleHTTPRequestHandler):
         p = self.path.split("?")[0]
         try:
             if p == "/login": return self._login_page()
-            if p == "/logout": return self._redirect("login", "dedupearr_s=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
+            if p == "/logout":
+                if foreign_request(self.headers, need_json=False): return self._redirect("./")   # a page elsewhere cannot sign you out
+                return self._redirect("login", "dedupearr_s=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0")
             who = self._auth() if p != "/health" else ""
             if who is None and digest_key_ok(p, self.headers): who = "digest"   # #39: Auditarr with the shared key, for the summary only
             if who is None: return self._json(401, {"error": "sign in first"}) if p.startswith("/api/") else self._redirect("login")
@@ -1923,8 +2036,14 @@ class Handler(SimpleHTTPRequestHandler):
             note_error("request failed: " + str(e)); self._json(500, {"error": str(e)})
     def do_POST(self):
         p = self.path.split("?")[0]
+        bad = foreign_request(self.headers, need_json=p != "/login")   # first of all, the sign-in form too: only Dedupearr's own page may change anything here
+        if bad:
+            log(f"a change from {self.client_address[0]} was refused: it did not come from Dedupearr's own page")
+            return self._login_page(note=bad[1], code=bad[0]) if p == "/login" else self._json(bad[0], {"error": bad[1]})
         if p == "/login":
-            n = int(self.headers.get("Content-Length") or 0); form = urllib.parse.parse_qs((self.rfile.read(n) if 0 < n < 4096 else b"").decode("utf-8", "replace"))
+            try: n = int(self.headers.get("Content-Length") or 0)
+            except ValueError: n = 0
+            form = urllib.parse.parse_qs((self.rfile.read(n) if 0 < n < 4096 else b"").decode("utf-8", "replace"))
             if auth_on() and check_password((form.get("user") or [""])[0], (form.get("password") or [""])[0]):
                 secure = "; Secure" if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https" else ""
                 return self._redirect("./", f"dedupearr_s={session_cookie()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{secure}")
@@ -1932,6 +2051,7 @@ class Handler(SimpleHTTPRequestHandler):
         who = self._auth()
         if who is None: return self._json(401, {"error": "sign in first"})
         body = self._body()
+        if body is None: return self._json(400, {"error": "Dedupearr could not read that request: it is not a JSON object, or it is far larger than anything its page sends. Nothing changed."})
         try:
             if p in ("/api/setpassword", "/api/local_login") and SANDBOX: return self._json(403, {"error": SANDBOX_NOTE})
             if p == "/api/setpassword":
@@ -1949,6 +2069,9 @@ class Handler(SimpleHTTPRequestHandler):
                 if not rec: return self._json(200, {"ok": True, "note": "Sign-in is off: anyone who can reach the page can open it."})
                 secure = "; Secure" if (self.headers.get("X-Forwarded-Proto") or "").lower() == "https" else ""
                 return self._json(200, {"ok": True, "note": "Sign-in is on. This browser stays signed in; others are asked."}, cookie=f"dedupearr_s={session_cookie()}; Path=/; HttpOnly; SameSite=Lax; Max-Age=2592000{secure}")
+            if p in WRITE_REFUSAL:   # every other change: the rule of the settings (with sign-in on, a signed-in person; without, only your own network)
+                ok_, why = change_allowed(p, self.client_address[0], self.headers)
+                if not ok_: return self._json(403, {"error": why})
             if p == "/api/local_login":
                 if LOCAL_NO_LOGIN_ENV in ("0", "1"): return self._json(409, {"error": f"LOCAL_NO_LOGIN={LOCAL_NO_LOGIN_ENV} is set on the container; change it there"})
                 on = bool(body.get("on")); c = db()

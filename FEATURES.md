@@ -89,3 +89,5 @@ Phase 3 adds: Relink, Remove old torrent, Empty bin, Move to holding bin, Undo, 
 | `GET /api/settings` / `POST /api/settings` `{"set": {NAME: value}, "reset": [NAME]}` | every setting with its source and lock (passwords and keys never sent back) / save; refused for a value set on the container, and without a sign-in from anywhere but your own network |
 | `GET /api/setup` / `POST /api/setup/test` `{"name": "Sonarr"}` | the shared-mount test, the arrs' client lists and each connection's last answer / ask one app with what is saved, read-only |
 | `GET /health` | 200 when the last scan is recent and succeeded, else 503 |
+
+Every `POST` must send `Content-Type: application/json`, and when it names the page it comes from (`Origin`, or `Referer`), that page must be at Dedupearr's own address (the `Host` it came in on, `X-Forwarded-Host`, or `PUBLIC_URL`); anything else is refused, so another web site cannot make a browser change anything here. Without a sign-in every change is refused unless it comes from your own network directly.
