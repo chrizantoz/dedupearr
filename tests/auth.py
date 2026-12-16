@@ -1,7 +1,7 @@
 """Sign-in: off without AUTH_USER/AUTH_PASSWORD; with them the page asks, except the container itself, TRUST_PROXY_AUTH's header,
 and (LOCAL_NO_LOGIN=1) a browser on your own network talking to the port directly. Through any reverse proxy it always asks.
 Run: python tests/auth.py   Exit 1 on failure."""
-import os, sys, json, time, tempfile, socket, urllib.request, urllib.error, urllib.parse, atexit, shutil
+import os, re, sys, json, time, tempfile, socket, urllib.request, urllib.error, urllib.parse, atexit, shutil
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT)
 TMP = tempfile.mkdtemp(prefix="dedupearr-auth-"); os.makedirs(os.path.join(TMP, "data"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the fake disk goes when the test ends, pass or fail (#36)
@@ -58,7 +58,7 @@ for hd, why in (({"Host": "192.168.1.5:3092", "Origin": "https://evil.example"},
                 ({"Host": "dedupearr.example.com", "Origin": "https://other.example.com", "Sec-Fetch-Site": "same-site"}, "another site of the same domain")):
     check(f"JSON from a page elsewhere is refused in words ({why})", (fr({**J, **hd}) or [0])[0] == 403 and (fr({**J, **hd}) or ["", ""])[1].endswith("."), fr({**J, **hd}))
 r_ = fr({**J, "Host": "127.0.0.1:3092", "Origin": "https://dedupearr.example.com"})
-check("behind a proxy that rewrites Host the answer names the page's address and says what to set", r_ and "https://dedupearr.example.com" in r_[1] and "PUBLIC_URL" in r_[1], r_)
+check("behind a proxy that rewrites Host the answer names the page's address and says what to set", r_ and re.search(r"page at https://dedupearr\.example\.com, not at", r_[1]) and "PUBLIC_URL" in r_[1], r_)
 check("the address a proxy says it was asked for counts (X-Forwarded-Host, Forwarded: host=)", fr({**J, "Host": "127.0.0.1:3092", "X-Forwarded-Host": "dedupearr.example.com", "Origin": "https://dedupearr.example.com"}) is None
       and fr({**J, "Host": "127.0.0.1:3092", "Forwarded": 'for=203.0.113.4;host="dedupearr.example.com";proto=https', "Origin": "https://dedupearr.example.com"}) is None)
 d.PUBLIC_URL = "https://dedupearr.example.com"; check("PUBLIC_URL counts as Dedupearr's own address", fr({**J, "Host": "127.0.0.1:3092", "Origin": "https://dedupearr.example.com"}) is None and (fr({**J, "Host": "127.0.0.1:3092", "Origin": "https://evil.example"}) or [0])[0] == 403); d.PUBLIC_URL = ""
@@ -169,7 +169,7 @@ st, h, j = send("/api/ignore", raw=b"{}", headers={**J, "Content-Length": str(64
 d.AUTH_USER, d.AUTH_PASSWORD = "owner", "correct horse battery"; ck = "dedupearr_s=" + d.session_cookie(); DOM = {**J, "X-Forwarded-For": "203.0.113.4", "Origin": "https://dedupearr.example.com"}
 st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com"}); check("sign-in on: a change through the domain without the cookie is asked to sign in", st == 401, (st, j))
 st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com", "Cookie": ck}); check("sign-in on: signed in through the domain, a change goes through", st == 200, (st, j))
-st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck}); check("signed in, through a proxy that rewrites Host: refused, and the answer says what to set", st == 403 and "PUBLIC_URL" in j["error"] and "https://dedupearr.example.com" in j["error"], (st, j))
+st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck}); check("signed in, through a proxy that rewrites Host: refused, and the answer says what to set", st == 403 and "PUBLIC_URL" in j["error"] and re.search(r"page at https://dedupearr\.example\.com, not at", j["error"]), (st, j))
 st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck, "X-Forwarded-Host": "dedupearr.example.com"}); check("... unless the proxy says the address it was asked for", st == 200, (st, j))
 d.PUBLIC_URL = "https://dedupearr.example.com"; st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck}); d.PUBLIC_URL = ""; check("... or PUBLIC_URL names it", st == 200, (st, j))
 st, h, j = send("/api/state", None, {"Host": "dedupearr.example.com"}, method="GET"); check("sign-in on: through a proxy on the same machine that adds no header, the API asks for a sign-in", st == 401, (st, j))
@@ -182,7 +182,7 @@ st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example
 d.TRUST_PROXY_AUTH = False; check("no account, TRUST_PROXY_AUTH=1: through the domain the holding bin is refused exactly like the settings", st == st2 == 403 and "own network" in j["error"] and "own network" in j2["error"], (st, st2))
 d.AUTH_USER, d.AUTH_PASSWORD = "owner", "correct horse battery"
 form = urllib.parse.urlencode({"user": "owner", "password": "correct horse battery"}).encode()
-st, h, b = send("/login", raw=form, headers={"Origin": "https://evil.example"}); check("the sign-in form posted from another site is refused, the reason is on the page and no cookie is set", st == 403 and "https://evil.example" in b and "refused" in b and 'name="password"' in b and "Set-Cookie" not in h, st)
+st, h, b = send("/login", raw=form, headers={"Origin": "https://evil.example"}); check("the sign-in form posted from another site is refused, the reason is on the page and no cookie is set", st == 403 and re.search(r"page at https://evil\.example, not at", b) and "refused" in b and 'name="password"' in b and "Set-Cookie" not in h, st)
 st, h, b = send("/login", raw=form, headers={"Origin": base}); check("the sign-in form posted from the sign-in page still signs in", st == 303 and h.get("Set-Cookie", "").startswith("dedupearr_s="), st)
 st, h, b = send("/logout", None, {"Cookie": ck, "Referer": "https://evil.example/", "Sec-Fetch-Site": "cross-site"}, method="GET")
 check("a link on another site cannot sign you out (back to the page, the cookie stays)", st == 303 and h.get("Location") == "./" and "Set-Cookie" not in h, (st, h.get("Location")))
