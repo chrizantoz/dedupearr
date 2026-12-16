@@ -25,6 +25,8 @@ jobs:
         if: always()
         with: { name: ui-screenshots, path: uibot/screens/*.png, if-no-files-found: ignore }
       - run: python uibot/make_site.py /tmp/site && test -s /tmp/site/index.html && test -s /tmp/site/demo.html
+      - name: "base images: Docker Hub, else the official mirror on AWS (Docker Hub sometimes refuses GitHub's shared runners)"
+        run: for img in $(awk 'toupper($1)=="FROM"{print $2}' Dockerfile | sort -u); do docker pull -q "$img" || { docker pull -q "public.ecr.aws/docker/library/$img" && docker tag "public.ecr.aws/docker/library/$img" "$img"; }; done
       - run: docker build -q -t dedupearr:ci .
       - uses: aquasecurity/trivy-action@v0.36.0
         with: { image-ref: "dedupearr:ci", severity: "CRITICAL,HIGH", ignore-unfixed: true, exit-code: "1", format: "table" }
@@ -49,5 +51,7 @@ jobs:
             type=sha,format=long
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
+      - name: "base images: Docker Hub, else the official mirror on AWS (Docker Hub sometimes refuses GitHub's shared runners)"
+        run: for img in $(awk 'toupper($1)=="FROM"{print $2}' Dockerfile | sort -u); do docker pull -q "$img" || { docker pull -q "public.ecr.aws/docker/library/$img" && docker tag "public.ecr.aws/docker/library/$img" "$img"; }; done
       - uses: docker/build-push-action@v7
         with: { context: ., push: true, provenance: false, sbom: false, tags: "${{ steps.meta.outputs.tags }}", build-args: "VERSION=${{ steps.ver.outputs.v }}\nREVISION=${{ github.sha }}" }
