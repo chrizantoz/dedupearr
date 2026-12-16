@@ -312,15 +312,17 @@ d.FIX_MODE = "dryrun"
 # never leaves a file in the holding bin that nothing records (no Put back, never deleted), and a relink never leaves the download's name missing
 import sqlite3  # noqa: E402
 class Crash(BaseException): pass   # the process dies here: nothing after this line runs, and what was not committed is lost
-class Conn:   # the app's connection, with one chosen statement dying or one commit finding the database busy
-    def __init__(s, c, die_on=None, busy_commit=None): s.c, s.die_on, s.busy_commit, s.n = c, die_on, busy_commit, 0
+class Conn:   # the app's connection, with one chosen statement dying, one commit finding the database busy, or something running right after the first commit
+    def __init__(s, c, die_on=None, busy_commit=None, after=None): s.c, s.die_on, s.busy_commit, s.after, s.n = c, die_on, busy_commit, after, 0
     def execute(s, sql, *a):
         if s.die_on and sql.startswith(s.die_on): raise Crash()
         return s.c.execute(sql, *a)
     def commit(s):
         s.n += 1
         if s.n == s.busy_commit: raise sqlite3.OperationalError("database is locked")
-        return s.c.commit()
+        r = s.c.commit()
+        if s.after and s.n == 1: s.after()
+        return r
     def rollback(s): return s.c.rollback()
 def died(fn):
     try: fn()
@@ -345,6 +347,22 @@ code, obj = d.hold_file(Conn(c, busy_commit=2), CR[1], "bin", "test")
 check("holding bin, database busy right after the move: the move is undone, no record and no copy is left in the bin", code == 503 and "undone" in obj["error"] and os.lstat(CR[1]).st_ino == inos[1] and pending(CR[1]) == [] and in_bin(os.path.basename(CR[1])) == [], (code, obj))
 died(lambda: d.hold_file(Conn(c, die_on="UPDATE held SET state=NULL"), CR[2], "bin", "test")); d.scan(now=now); n_bin, _ = d.purge_holding(c, time.time() + (d.HOLD_DAYS + 1) * 86400)
 check("holding bin: a cut-short move settled by the next scan is deleted when its days run out, like any other", n_bin >= 1 and in_bin(os.path.basename(CR[2])) == [] and pending(CR[2]) == [], (n_bin, in_bin(os.path.basename(CR[2]))))
+c2 = d.db(); CR4, CR5, CR6 = [fake_disk.blob(os.path.join(TV, f"Nobody.Knows.crash{k}.mkv"), 2, f"unique-crash{k}") for k in (4, 5, 6)]; d.scan(now=now)
+ld = d.LOCK_DIR; d.LOCK_DIR = os.path.join(CR6, "no-lock-folder")   # no lock folder can exist under a file: only the process's own list of moves under way protects
+code, obj = d.hold_file(Conn(c, after=lambda: d.reconcile_holding(c2)), CR4, "bin", "test"); hr = pending(CR4); d.LOCK_DIR = ld
+check("holding bin: a scan beside a move (no lock folder), settling cut-short moves the moment its record is saved, leaves it alone: the move finishes, recorded, with Put back",
+      code == 200 and len(hr) == 1 and hr[0]["state"] is None and any(h["orig"] == CR4 for h in d.holding(c)["items"]), (code, obj, hr))
+def other_run():   # another run of Dedupearr (a --scan beside the daemon) cannot see this process's moves; only the lock the move holds tells it
+    mine = set(d.MOVING); d.MOVING.clear()
+    try: d.reconcile_holding(c2)
+    finally: d.MOVING.update(mine)
+code, obj = d.hold_file(Conn(c, after=other_run), CR5, "bin", "test"); hr = pending(CR5)
+check("holding bin: another run of the app leaves a move under way alone too, by the lock the move holds", code == 200 and len(hr) == 1 and hr[0]["state"] is None and any(h["orig"] == CR5 for h in d.holding(c)["items"]), (code, obj, hr))
+died(lambda: d.hold_file(Conn(c, die_on="UPDATE held SET state=NULL"), CR6, "bin", "test")); hid6 = pending(CR6)[0]["id"]; _lr = d._lock_read
+def finished_meanwhile(m): c2.execute("UPDATE held SET state=NULL, note='finished by the other run' WHERE id=?", (hid6,)); c2.commit(); return _lr(m)
+d._lock_read = finished_meanwhile; out = d.reconcile_holding(c); d._lock_read = _lr
+check("holding bin: a move that was finished while the list of cut-short moves was read is not settled a second time", out == {} and pending(CR6)[0]["note"] == "finished by the other run", (out, pending(CR6)))
+c2.close()
 RL = fake_disk.blob(os.path.join(TV, "Crash.Show.S01E01.1080p-GRP.mkv"), 3, "crash-rl"); RLL = fake_disk.blob(os.path.join(DATA, "media", "tv", "Crash Show", "Season 01", "Crash Show - S01E01.mkv"), 3, "crash-rl")
 d.scan(now=now); ino_c, ino_l = os.lstat(RL).st_ino, os.lstat(RLL).st_ino; r = row(RL); _lnk = os.link; spare = lambda: [n for n in os.listdir(TV) if n.startswith(".dedupearr-relink-")]  # noqa: E731
 def lnk_die(a, b):

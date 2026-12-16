@@ -1288,9 +1288,11 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
     # #47: the record is written before the file moves, marked 'moving'. A process that dies, or a database that is busy, between the move and
     # its record can then never leave a file in the bin that nothing records (no Put back, never deleted): reconcile_holding finishes or undoes the step
     row = {"orig": path, "held": dest, "dev": st.st_dev, "ino": st.st_ino, "link_ino": lt.st_ino if lt else None, "kind": kind}
-    try: row["id"] = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,state,link_ino) VALUES(?,?,?,?,?,?,?,?,'moving',?)", (path, dest, st.st_size, st.st_dev, st.st_ino, now, kind, why[:300], row["link_ino"])).lastrowid; c.commit()
-    except sqlite3.Error as e: _rollback(c); return 503, {"error": f"the database is busy ({e}), so nothing was moved; try again in a minute"}
-    hid = row["id"]; MOVING.add(hid)
+    try:
+        row["id"] = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,state,link_ino) VALUES(?,?,?,?,?,?,?,?,'moving',?)", (path, dest, st.st_size, st.st_dev, st.st_ino, now, kind, why[:300], row["link_ino"])).lastrowid
+        MOVING.add(row["id"]); c.commit()   # marked as ours before anyone else can see the record, so a scan beside this never settles a move under way
+    except sqlite3.Error as e: MOVING.discard(row.get("id")); _rollback(c); return 503, {"error": f"the database is busy ({e}), so nothing was moved; try again in a minute"}
+    hid = row["id"]
     try:
         try:
             if link_to:   # link-then-rename (#47): the copy first gets a second name in the bin, then the library file takes the download's name in one step, so the name is never missing
@@ -1347,6 +1349,10 @@ def reconcile_holding(c):
     out = {}
     for r in c.execute("SELECT * FROM held WHERE state='moving'").fetchall():
         if r["id"] in MOVING: continue   # this process is making that move right now
+        info, age = _lock_read(os.path.join(LOCK_DIR, f"{r['ino']}.lock"))
+        if info is not None and info.get("app") == LOCK_APP and age <= LOCK_STALE_H * 3600: continue   # another run of this app holds the file: its move is under way (a restart sweeps these first)
+        now_ = c.execute("SELECT state FROM held WHERE id=?", (r["id"],)).fetchone()
+        if not now_ or now_["state"] != "moving": continue   # finished or settled since the list was read
         res = _settle(c, dict(r)); out[res] = out.get(res, 0) + 1
         record_action(c, "on", "settle", r["orig"], "a move into the holding bin was cut short", {"done": "the file is in the holding bin; Put back returns it", "undone": "the file is back at its old place", "lost": "the file is at neither place; left alone"}[res])
     if out: log("holding bin: moves cut short settled: " + ", ".join(f"{n} {k}" for k, n in out.items()))
