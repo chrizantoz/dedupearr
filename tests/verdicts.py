@@ -6,6 +6,7 @@ atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the fake disk goes w
 os.environ.update(CONFIG_DIR=os.path.join(TMP, "config"), SCAN_ROOTS=DATA, MIN_SIZE_MB="1", HASH_BUDGET_MB="100")
 import fake_disk  # noqa: E402
 import dedupearr as d  # noqa: E402
+fake_disk.planted_times(d)   # #48: files planted with an old date arrived on that date
 results = []
 def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(info)[:220]}]"))
 
@@ -56,4 +57,11 @@ check("a deleted file leaves the list", P["bin_old"] not in by2)
 check("first_seen survives a rescan", by2[P["unmatched"]]["first_seen"] == by[P["unmatched"]]["first_seen"])
 check("fingerprints were cached: a second scan re-hashed nothing new", c.execute("SELECT count(*) FROM fingerprint").fetchone()[0] >= 3)
 check("a scan while one is running is refused, not doubled", d.SCANNING.update(on=True) or d.scan() is None); d.SCANNING["on"] = False
+# ---- #48 (2026-12-16): a file's own date is not its time in the bin. A move keeps the modified date; the count starts when the file got there
+mv_src = fake_disk.blob(os.path.join(DATA, "media", "tv", "Old Show", "Season 01", "Old.Show.S01E01.mkv"), 2, "oldshow-binned", mtime=now - 400 * 86400)
+mv_dst = os.path.join(os.path.dirname(P["bin_new"]), "Old.Show.S01E01.mkv"); os.rename(mv_src, mv_dst)
+d.scan(now=now + 120); by3 = {i["path"]: i for i in d.state(c)["items"]}
+check("#48: a file last changed 400 days ago and moved into the bin just now is within the rule, not waste, and has no button", by3[mv_dst]["code"] == "BIN_RECENT" and by3[mv_dst]["wasted"] == 0 and not by3[mv_dst]["fixable"], by3.get(mv_dst))
+check("#48: the evidence counts from when it got there, not from the file's own date", "in the bin for 0 days" in by3[mv_dst]["evidence"] and "when it got there" in by3[mv_dst]["evidence"], by3[mv_dst]["evidence"])
+check("#48: the later of the modified time and the change time counts, never the earlier", d.arrived("/x", os.stat_result((0,) * 7 + (1, 400, 10))) == 400 and d.arrived("/x", os.stat_result((0,) * 7 + (1, 10, 400))) == 400)
 c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

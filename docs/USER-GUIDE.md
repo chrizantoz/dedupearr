@@ -41,7 +41,7 @@ Each row is one file with a coloured chip:
 | 🟢 **Seeding only** | your client seeds it and nothing in the library came from it (software, extras, torrents you keep); the sentence says when it is an extra or a disc image | nothing; it goes when you remove the torrent |
 | 🟢 **Extra, not library** | an opening or ending without credits (NCOP, NCED), a trailer, sample or making-of, a disc image or software in a download folder, and nothing else is known about it | nothing; the arrs never import these, so it is neither waste nor a decision. Remove it in your client when you no longer want it |
 | ⚪ **Looks alike** | same size as a library file but different content | not a duplicate; worth a look if you expected one copy |
-| ⚪ **Old recycle-bin file** | in a recycle bin longer than your rule (30 days by default) | empty it |
+| ⚪ **Old recycle-bin file** | in a recycle bin longer than your rule (30 days by default), counted from the day it got there, not from the file's own date | empty it |
 | 🟢 **In the recycle bin** | in a recycle bin, within the rule | nothing yet |
 | 🟡 **Outside Plex's folders** | only with Plex connected: a library file in a folder none of your Plex libraries looks in, so Plex never shows it | add the folder to a Plex library, or move the file into a folder Plex already has; press **Ignore** if the folder is meant to stay out of Plex. No space is wasted |
 | ⚪ **Plex does not show it** | only with Plex connected: a library file inside a Plex folder that Plex has not indexed. Usually a name Plex cannot match, a trailer or other extra, or a scan that has not run | rename it the way Plex expects, or run a library scan in Plex. A note, not a decision; a file less than a day old is never called this |

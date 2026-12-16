@@ -64,7 +64,7 @@ python3 tests/fake_disk.py /tmp/dedupearr-fake
 CONFIG_DIR=/tmp/dedupearr-cfg SCAN_ROOTS=/tmp/dedupearr-fake MIN_SIZE_MB=1 python3 dedupearr.py --scan
 ```
 
-The fake disk holds one of every situation: a real hardlink, an identical second copy, a copy whose header was edited, an unmatched download, a lookalike, an old and a recent recycle-bin file, two names inside the library, and an unsorted folder.
+The fake disk holds one of every situation: a real hardlink, an identical second copy, a copy whose header was edited, an unmatched download, a lookalike, two recycle-bin files (one dated two months back, one two days back; both count as just arrived, because bin age counts from when a file got into the bin and these got there when the fake disk was built), two names inside the library, and an unsorted folder.
 
 ## How it works in three steps
 
@@ -124,7 +124,7 @@ Everything below can be set on the container. Most of it can also be set on the 
 | `LIBRARY_HINTS` | `media,library,movies,tv,shows,series,anime,…` | Folder names that mean "library" |
 | `DOWNLOAD_HINTS` | `torrents,downloads,complete,incomplete,usenet,…` | Folder names that mean "downloads" |
 | `RECYCLE_HINTS` | `.recycle,.trash,recycle,trash,#recycle,…` | Folder names that mean "recycle bin" |
-| `RECYCLE_DAYS` | `30` | Bin files older than this are waste |
+| `RECYCLE_DAYS` | `30` | Bin files that have sat in the bin longer than this are waste. Counted from when the file got into the bin (the later of its modified time and its change time), not from the file's own date, which a move keeps; anything that touches the file in the bin later, such as a permissions fix, starts the count again |
 | `MIN_SIZE_MB` | `50` | Smaller files are not judged |
 | `HASH_BUDGET_MB` | `20000` | Full checksums per scan; beyond it duplicates are called "very likely" from samples |
 | `SCAN_TIME` | `04:30` | Nightly scan time (container TZ) |

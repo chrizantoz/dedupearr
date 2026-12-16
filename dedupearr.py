@@ -28,7 +28,7 @@ Verdict codes (never shown raw; see LABEL and sentence()):
   AWAITING_IMPORT    finished, and an arr has it in its queue waiting to import (or blocked)        wasted 0
 Phase 3 (in progress): /api/fix shows the plan for a row (relink, remove through the client, holding bin, empty an old bin). FIX_MODE=dryrun by default:
 nothing is touched. With FIX_MODE=on the fixes in LIVE_KINDS run (P3.1: orphans move to the holding bin); /api/restore puts a held file back for HOLD_DAYS.
-  BIN_OLD            in a recycle bin longer than RECYCLE_DAYS                                     wasted size
+  BIN_OLD            in a recycle bin longer than RECYCLE_DAYS (counted from when it got there)    wasted size
   BIN_RECENT         in a recycle bin, within the rule                                            wasted 0
   OTHER              in a folder that is neither library, downloads nor recycle bin               wasted 0
 P2.5, only with Plex connected (PLEX_URL) and only after a complete read of it:
@@ -700,7 +700,7 @@ def errors_recent(hours=24):
 def db():
     c = sqlite3.connect(DB_PATH, timeout=30, check_same_thread=False); c.row_factory = sqlite3.Row
     c.executescript("""
-    CREATE TABLE IF NOT EXISTS file(path TEXT PRIMARY KEY, dev INTEGER, ino INTEGER, nlink INTEGER, size INTEGER, mtime REAL, kind TEXT, seen REAL);
+    CREATE TABLE IF NOT EXISTS file(path TEXT PRIMARY KEY, dev INTEGER, ino INTEGER, nlink INTEGER, size INTEGER, mtime REAL, kind TEXT, seen REAL, arrived REAL);
     CREATE TABLE IF NOT EXISTS fingerprint(dev INTEGER, ino INTEGER, size INTEGER, mtime REAL, sample TEXT, full TEXT, PRIMARY KEY(dev, ino, size, mtime));
     CREATE TABLE IF NOT EXISTS verdict(path TEXT PRIMARY KEY, code TEXT, title TEXT, kind TEXT, size INTEGER, wasted INTEGER, twin TEXT, evidence TEXT,
         first_seen REAL, last_seen REAL);
@@ -711,6 +711,7 @@ def db():
     CREATE TABLE IF NOT EXISTS held(id INTEGER PRIMARY KEY AUTOINCREMENT, orig TEXT, held TEXT, size INTEGER, dev INTEGER, ino INTEGER, at REAL, kind TEXT, why TEXT,
         restored REAL, purged REAL, note TEXT);
     """)
+    if "arrived" not in {r[1] for r in c.execute("PRAGMA table_info(file)")}: c.execute("ALTER TABLE file ADD COLUMN arrived REAL")   # #48: when the file got to where it is
     hcols = {r[1] for r in c.execute("PRAGMA table_info(held)")}
     if "link_ino" not in hcols: c.execute("ALTER TABLE held ADD COLUMN link_ino INTEGER")   # P3.3: the hardlink a relink left at the old place
     if "state" not in hcols: c.execute("ALTER TABLE held ADD COLUMN state TEXT")   # #47: 'moving' while a move is under way (written before the file moves), 'lost' when a cut-short move found the file at neither place; NULL = done
@@ -866,6 +867,13 @@ def walk(roots):
                         yield e.path, st
                     except OSError as e2: note_error(f"cannot stat {e.path}: {e2}")
 
+def arrived(path, st):
+    """#48: when a file got to where it is, for the recycle-bin rule. A move into a bin keeps the file's own modified date (a file last changed a year ago
+    and binned yesterday would count as a year in the bin), but it does change the inode's change time (ctime) on Linux file systems, and nothing can set
+    ctime back. So the later of the two counts. Anything that touches the file in the bin afterwards (a permissions fix, a new hardlink) starts the
+    count again: later, never earlier."""
+    return max(st.st_mtime, st.st_ctime)
+
 def scan(c=None, now=None):
     """One pass: record every video file, group names that share an inode, find identical copies, judge recycle bins."""
     own = c is None; c = c or db(); now = now or time.time()
@@ -877,8 +885,8 @@ def scan(c=None, now=None):
         purge_holding(c, now)
         c.execute("DELETE FROM file")
         for path, st in walk(SCAN_ROOTS):
-            c.execute("INSERT OR REPLACE INTO file(path,dev,ino,nlink,size,mtime,kind,seen) VALUES(?,?,?,?,?,?,?,?)",
-                      (path, st.st_dev, st.st_ino, st.st_nlink, st.st_size, st.st_mtime, classify(path), now))
+            c.execute("INSERT OR REPLACE INTO file(path,dev,ino,nlink,size,mtime,kind,seen,arrived) VALUES(?,?,?,?,?,?,?,?,?)",
+                      (path, st.st_dev, st.st_ino, st.st_nlink, st.st_size, st.st_mtime, classify(path), now, arrived(path, st)))
             n += 1; total += st.st_size; SCANNING["files"] = n
             if n % 500 == 0: c.commit()
         c.commit(); SCANNING["phase"] = "asking the download clients and the arrs"
@@ -1003,9 +1011,9 @@ def judge(c, now, ctx=None):
         if r["kind"] == "library": pcode, pwords = plex_fact(r); verdicts[r["path"]] = (pcode or "LIBRARY_ONLY", "library", r["size"], 0, None, f"inode {r['ino']}, link count {r['nlink']}" + ("; " + pwords if pwords else ""))
         elif r["path"] in atrash: verdicts[r["path"]] = ("AUDITARR_BIN", "recycle", r["size"], 0, None, "inside Auditarr's trash folder; Auditarr deletes it for good after its own keep time, or puts it back")
         elif r["kind"] == "recycle":
-            days = int((now - r["mtime"]) // 86400)
+            days = int((now - (r.get("arrived") or now)) // 86400)   # #48: since it got into the bin, never from the file's own date; not known = just now
             old = days > RECYCLE_DAYS
-            verdicts[r["path"]] = ("BIN_OLD" if old else "BIN_RECENT", "recycle", r["size"], r["size"] if old else 0, None, f"in the bin for {days} days, rule is {RECYCLE_DAYS}")
+            verdicts[r["path"]] = ("BIN_OLD" if old else "BIN_RECENT", "recycle", r["size"], r["size"] if old else 0, None, f"in the bin for {days} days (counted from when it got there, not from the file's own date), rule is {RECYCLE_DAYS}")
         else: verdicts[r["path"]] = ("OTHER", "other", r["size"], 0, None, "folder name gives no hint whether this is library, downloads or a recycle bin; add it to LIBRARY_DIRS, DOWNLOAD_DIRS or RECYCLE_DIRS")
     # write back, keeping first_seen
     seen = set(verdicts)
@@ -1968,7 +1976,7 @@ _HINT_DEFAULTS = {"LIBRARY_HINTS": "media,library,movies,movie,films,tv,shows,se
                   "DOWNLOAD_HINTS": "torrents,torrent,downloads,download,complete,completed,incomplete,intermediate,seeding,seeds,usenet,nzb,nzbget,sabnzbd,qbittorrent,deluge",
                   "RECYCLE_HINTS": ".recycle,.trash,recycle,trash,.recyclebin,#recycle,@recycle,.trash-1000"}
 SETTABLE = {   # name -> (group, kind, default, label, hint)
-    "RECYCLE_DAYS": ("rules", "int", "30", "Days a file may sit in a recycle bin", "Older than this, a recycle-bin file counts as waste."),
+    "RECYCLE_DAYS": ("rules", "int", "30", "Days a file may sit in a recycle bin", "Older than this, a recycle-bin file counts as waste. Counted from when the file got into the bin, not from its own date."),
     "SEED_MIN_RATIO": ("rules", "num", "1.0", "Seeding ratio to reach", "A torrent is done seeding once it reaches this ratio (and the days below, as the rule says)."),
     "SEED_MIN_DAYS": ("rules", "num", "14", "Days of seeding to reach", "A torrent is done seeding after this many days (and the ratio above, as the rule says)."),
     "SEED_RULE": ("rules", "choice:auto,both,either", "auto", "Which of the two", "auto: private torrents need both, public ones either. both: always both. either: one is enough."),

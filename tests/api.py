@@ -11,6 +11,7 @@ _s = socket.socket(); _s.bind(("127.0.0.1", 0)); _mport = _s.getsockname()[1]; _
 _P = fake_disk.build(DATA); _P.update(mock_clients.extra_files(DATA, fake_disk.blob)); _mock = mock_clients.start(mock_clients.world_for(_P, DATA), _mport)
 os.environ.update(CLIENT_TIMEOUT="10", **mock_clients.env_for(_M))   # the recorded fixtures carry client states, so the UI bots see 'can go now'
 import dedupearr as d  # noqa: E402
+fake_disk.planted_times(d)   # #48: files planted with an old date arrived on that date
 _JUDGED = len([k for k in _P if k not in ("small", "text")])   # every planted file except the one under MIN_SIZE_MB and the non-video one
 results = []
 def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(info)[:220]}]"))

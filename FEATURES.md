@@ -8,7 +8,7 @@ Dedupearr is a nightly storage-truth bot for a **Sonarr / Radarr / torrent-clien
 - 🔗 **Hardlink**: two names for one file on disk. Your library file and the seeding torrent *should* be a hardlink, so the file is stored once. The evidence for it is a shared **inode** (the file's id on disk) and a **link count** of 2 or more.
 - 📄 **Copy**: two files with the same content. Twice the space. Happens when the arr could not hardlink (two mounts) and copied instead.
 - 🧾 **Evidence**: the numbers behind a verdict: inodes, link counts, sizes, and whether the checksums of the first, middle and last megabyte (or the whole file) matched.
-- 🗑️ **Recycle bin**: the folder your arr or Auditarr moves replaced files into (`.recycle`, `.trash`, …). Files older than `RECYCLE_DAYS` count as waste.
+- 🗑️ **Recycle bin**: the folder your arr or Auditarr moves replaced files into (`.recycle`, `.trash`, …). Files that have sat in the bin longer than `RECYCLE_DAYS` count as waste, counted from when they got there (a move keeps the file's own date, so that date is never used alone).
 
 ## 🩺 The verdicts
 

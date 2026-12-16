@@ -10,6 +10,8 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("identical copies never confirmed", "if s1 == s2 and (f1 is None or f2 is None or f1 == f2):", "if False and s1 == s2:"),
     ("header-differs duplicates ignored", 'if r["size"] > 3 * SAMPLE and s1.split(":")[1:] == s2.split(":")[1:]:', 'if False:'),
     ("recycle rule never expires", "old = days > RECYCLE_DAYS", "old = days > 999999"),
+    ("recycle-bin age counted from the file's own date", "    return max(st.st_mtime, st.st_ctime)", "    return st.st_mtime"),
+    ("recycle-bin age read from the modified time again", 'days = int((now - (r.get("arrived") or now)) // 86400)', 'days = int((now - r["mtime"]) // 86400)'),
     ("waste never counted", 'r["size"] if code in ("DUPLICATE_COPY", "DUPLICATE_HEADER", "DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LEFTOVER", "ORPHAN") else 0', '0'),
     ("morning message counts ignored files", 'needs = [v for v in s["items"] if v["needs_you"]]; back = s["reclaim_bytes"]', 'needs = list(s["items"]); back = s["reclaim_bytes"]'),
     ("morning message sent from the public demo", "    if not NTFY_URL or SANDBOX: return False\n    headers", "    if not NTFY_URL: return False\n    headers"),
