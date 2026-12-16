@@ -175,6 +175,31 @@ check("one Deluge torrent in a folder not seen here lists a file of the orphan's
       by12[P["look_dl"]]["code"] != "ORPHAN" and not by12[P["look_dl"]]["removable"] and "may be this file under another path" in by12[P["look_dl"]]["evidence"] and by12[P["dup_dl"]]["removable"]
       and d.CLIENT_STATUS["Deluge"]["ok"] and d.CLIENT_STATUS["Deluge"].get("warn") and any(h["level"] == "warn" and h["text"].startswith("Deluge:") for h in a12["health"]), (by12[P["look_dl"]]["evidence"][-160:], d.CLIENT_STATUS["Deluge"]))
 rescan(150)
+# ---- #50 (2026-12-16): a client's seeding clock that has obviously been reset (Deluge killed before it saved its counters: a torrent that
+# finished 45 days ago reports 2 days seeded) is said on the row and in About, in plain words. The seeding rule is not changed by it
+S13, by13 = rescan(160); a13 = d.about(c); r13 = by13[P["hdr_dl"]]
+check("seeding clock: with every client's times in step, no row and no About line says a clock looks reset", not any("clock looks reset" in i["plain"] for i in S13["items"]) and not any("clock looks reset" in h["text"] for h in a13["health"]), [i["plain"][-120:] for i in S13["items"] if "clock" in i["plain"]][:2])
+T_h = next(t for t in world["deluge"] if t["id"] == "hdr1"); T_h.update(added=time.time() - 46 * 86400, completed=time.time() - 45 * 86400)
+T_tr = next(t for t in world["transmission"] if t["id"] == 2); T_tr.update(added=time.time() - 61 * 86400, completed=time.time() - 60 * 86400)
+QB = {"id": "qb-clock", "name": "Look.Alike.Download", "save_path": os.path.dirname(P["look_dl"]), "files": [os.path.basename(P["look_dl"])], "state": "uploading", "ratio": 0.2, "seeding_time": 3 * 86400, "label": "", "added": time.time() - 31 * 86400, "completed": time.time() - 30 * 86400}
+world["qbit"].append(QB); S14, by14 = rescan(170); a14 = d.about(c); r14 = by14[P["hdr_dl"]]
+check("seeding clock: Deluge reports 2 days for a torrent that finished 45 days ago: the row says its seeding clock looks reset, and why, in plain words",
+      "Deluge's seeding clock looks reset: the torrent finished 45 days ago, but Deluge reports 2 days of seeding." in r14["plain"] and "stopped without saving" in r14["plain"] and "still goes by Deluge's number" in r14["plain"] and r14["plain"].endswith("."), r14["plain"][-330:])
+check("seeding clock: About says it for Deluge once, as a warning with the count, and the client line carries it too",
+      sum(1 for h in a14["health"] if h["level"] == "warn" and h["text"].startswith("Deluge's seeding clock looks reset for 1 torrent:")) == 1 and "seeding clock looks reset for 1 torrent" in d.CLIENT_STATUS["Deluge"]["note"], [h["text"][:90] for h in a14["health"] if "clock" in h["text"]])
+check("seeding clock: the rule is not changed by it: the row can go, waits and reads its numbers exactly as before",
+      (r14["removable"], r14["fixable"], r14["bulk"], r14["wait"], d.seeding_done(r14["client"])) == (r13["removable"], r13["fixable"], r13["bulk"], r13["wait"], d.seeding_done(r13["client"])) and r14["client"]["seeding_days"] == r13["client"]["seeding_days"], (r13["wait"], r14["wait"]))
+check("seeding clock: Transmission's and qBittorrent's dates are read the same way", any("Transmission's seeding clock looks reset" in by14[P[k]]["plain"] for k in ("tr_pack1", "tr_pack2")) and "qBittorrent's seeding clock looks reset" in by14[P["look_dl"]]["plain"]
+      and any(h["text"].startswith("Transmission's seeding clock looks reset for 1 torrent") for h in a14["health"]) and any(h["text"].startswith("qBittorrent's seeding clock looks reset for 1 torrent") for h in a14["health"]), (by14[P["tr_pack1"]]["plain"][-200:], by14[P["look_dl"]]["plain"][-200:]))
+check("seeding clock: the plan of a fix the rule holds back says it too", by14[P["hdr_dl"]]["fixable"] or "seeding clock looks reset" in " ".join(d.plan_fix(dict(c.execute("SELECT * FROM verdict WHERE path=?", (P["hdr_dl"],)).fetchone()))[1]))
+world["qbit"].remove(QB); [t.pop(k, None) for t in (T_h, T_tr) for k in ("added", "completed")]; S15, by15 = rescan(180)
+check("seeding clock: once the dates are in step again, the warning goes", not any("clock looks reset" in i["plain"] for i in S15["items"]) and not any("clock looks reset" in h["text"] for h in d.about(c)["health"]))
+day = 86400; tn = time.time(); ck = lambda seed, added, done, **kw: d.clock_check(dict({"finished": True, "seeding_days": seed}, **kw), added, done)  # noqa: E731
+check("seeding clock: a torrent that waited long to download but finished 2 days ago and seeded 2 days is in step (the finish counts, not the add)", ck(2, tn - 45 * day, tn - 2 * day) == 0)
+check("seeding clock: without a finish time the add time counts; a finish time in the future or a 'never' marker is not believed", ck(1, tn - 45 * day, 0) == 1 and ck(1, tn - 45 * day, 4294967295) == 1 and ck(1, tn - 45 * day, -1) == 1)
+check("seeding clock: small gaps are not called a reset (finished 10 days ago, 4.9 seeded; 5 days ago, 0 seeded), a big one is (14 days ago, 6.9 seeded)", ck(4.9, 0, tn - 10 * day) == 0 and ck(0, 0, tn - 5 * day) == 0 and ck(6.9, 0, tn - 14 * day) == 1)
+check("seeding clock: a torrent still downloading, a usenet download and wounded dates never warn, and never crash", ck(0, tn - 45 * day, tn - 45 * day, finished=False) == 0 and ck(0, tn - 45 * day, 0, usenet=True) == 0 and ck(0, "x", None) == 0 and ck(0, float("nan"), {"a": 1}) == 0)
+rescan(150)
 # a client that stops answering: the scan still completes and About says so
 srv.shutdown(); srv.server_close(); d.CLIENT_STATUS.clear()
 r2 = d.scan(now=now + 60); S2 = d.state(c); a2 = d.about(c)

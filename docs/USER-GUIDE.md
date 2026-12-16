@@ -127,6 +127,8 @@ Auditarr rewrites files (rewrap, track labels, time bar) and Dedupearr moves the
 
 **A "Stored twice" row says it was merged before and came apart again. What does that mean?** Dedupearr made the two one file on that day, and now they are two files again. Something on the server copied one of them, usually a tool that moves folders between disks (a disk balancer) or a mover that copies instead of moving. Merging again works, but it won't stick until that stops, so such a row is left out of "can go right now" and out of "Move all shown". Put back after a merge is not "came apart": that one you did on purpose.
 
+**A row says the client's "seeding clock looks reset". What does that mean?** The client reports far fewer days of seeding than have passed since the torrent finished (for example finished 45 days ago, 2 days seeded). A client that is stopped without saving (killed, or out of memory) loses this count; a paused or queued torrent also counts less. Dedupearr only tells you: your seeding rule still goes by the client's number, so such a torrent waits longer than its age suggests. Change the rule on the Settings tab if you want it to go sooner.
+
 **A torrent is still seeding; can I delete the "Stored twice" download?** Not while it seeds: the client needs the file. Phase 3's relink keeps seeding and frees the space. Until then, leave it or remove the torrent in your client when its seeding time is up.
 
 **Why does it say "header differs"?** Auditarr (or you, with a tag editor) changed the audio-language tag or the title inside the library file. The video is the same, the first megabyte is not. Those two files must never be relinked: the torrent client would write the old header back over the fixed library file.

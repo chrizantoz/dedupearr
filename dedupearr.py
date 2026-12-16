@@ -140,18 +140,32 @@ def deluge_session(cfg=None):
         hosts = call("web.get_hosts", []) or []
         if hosts: call("web.connect", [hosts[0][0]])
     return call
+CLOCK_MIN_DAYS = 7
+def clock_check(info, added, completed):
+    """#50: a finished torrent whose reported seeding time is far below the time since it finished (or, when the client does not say, since it
+    was added): most likely the client lost its counters (Deluge killed before it saved them: added 45 days ago, 1 day seeded). Only written down for
+    the row and About; the seeding rule keeps using the client's number (the owner decides the rule). Returns 1 when it looks reset, else 0."""
+    now = time.time(); added, completed = _num(added), _num(completed)
+    since, frm = (completed, "finished") if 0 < completed <= now + 60 else (added, "added") if 0 < added <= now + 60 else (0, "")
+    if not since or not info.get("finished") or info.get("usenet"): return 0
+    since_d = max(0.0, now - since) / 86400; seed_d = info.get("seeding_days") or 0.0
+    if since_d >= CLOCK_MIN_DAYS and seed_d < since_d / 2 and since_d - seed_d >= CLOCK_MIN_DAYS:
+        info["clock"] = {"since_days": round(since_d, 1), "seeding_days": round(seed_d, 1), "from": frm}; return 1
+    return 0
+def clock_note(n): return f"; its seeding clock looks reset for {n} torrent{'s' if n != 1 else ''}" if n else ""
 def read_deluge(cfg=None, timeout=None):
     cfg = cfg or active_cfg("Deluge"); _no_address(cfg)
     call = deluge_session(cfg)
-    fields = ["name", "save_path", "state", "ratio", "seeding_time", "time_added", "label", "total_size", "is_finished", "progress", "files", "private"]
+    fields = ["name", "save_path", "state", "ratio", "seeding_time", "time_added", "completed_time", "label", "total_size", "is_finished", "progress", "files", "private"]
     ts = call("core.get_torrents_status", [{}, fields]) or {}
-    out = {}
+    out = {}; reset = 0
     for tid, t in ts.items():
         info = {"client": "Deluge", "name": t["name"], "state": str(t.get("state", "")).lower(), "ratio": float(t.get("ratio") or 0),
                 "seeding_days": float(t.get("seeding_time") or 0) / 86400, "label": t.get("label") or "", "finished": bool(t.get("is_finished")), "id": tid,
                 "private": t.get("private") if isinstance(t.get("private"), bool) else None}
+        reset += clock_check(info, t.get("time_added"), t.get("completed_time"))
         for f in t.get("files") or []: _hold(out, map_client_path(os.path.join(t["save_path"], f["path"])), info)
-    CLIENT_STATUS["Deluge"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents"}; return out
+    CLIENT_STATUS["Deluge"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents" + clock_note(reset), "reset": reset}; return out
 
 def read_nzbget(cfg=None, timeout=None):
     cfg = cfg or active_cfg("NZBGet"); _no_address(cfg)
@@ -177,13 +191,14 @@ def qbit_session(cfg=None):
 def read_qbit(cfg=None, timeout=None):
     cfg = cfg or active_cfg("qBittorrent"); _no_address(cfg)
     base, cj = qbit_session(cfg)
-    out = {}; ts = http_json(base + "/torrents/info", cj=cj) or []
+    out = {}; ts = http_json(base + "/torrents/info", cj=cj) or []; reset = 0
     for t in ts:
         info = {"client": "qBittorrent", "name": t["name"], "state": str(t.get("state", "")).lower(), "ratio": float(t.get("ratio") or 0),
                 "seeding_days": float(t.get("seeding_time") or 0) / 86400, "label": t.get("category") or "", "finished": float(t.get("progress") or 0) >= 1, "id": t["hash"],
                 "private": next((t[k] for k in ("private", "is_private", "isPrivate") if isinstance(t.get(k), bool)), None)}
+        reset += clock_check(info, t.get("added_on"), t.get("completion_on"))
         for f in http_json(base + "/torrents/files?hash=" + t["hash"], cj=cj) or []: _hold(out, map_client_path(os.path.join(t["save_path"], f["name"])), info)
-    CLIENT_STATUS["qBittorrent"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents"}; return out
+    CLIENT_STATUS["qBittorrent"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents" + clock_note(reset), "reset": reset}; return out
 
 def _basic(user, password): return {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()} if user or password else {}
 def _num(x, d=0.0):
@@ -231,7 +246,7 @@ def read_transmission(cfg=None, timeout=None):
     cfg = cfg or active_cfg("Transmission"); _no_address(cfg)
     u = cfg["url"] if cfg["url"].endswith("/rpc") else cfg["url"] + ("/rpc" if cfg["url"].endswith("/transmission") else "/transmission/rpc")
     H = {"Content-Type": "application/json", **_basic(cfg.get("user"), cfg.get("password"))}; sid = ""
-    fields = ["hashString", "name", "downloadDir", "status", "percentDone", "leftUntilDone", "uploadRatio", "secondsSeeding", "isPrivate", "labels", "files"]
+    fields = ["hashString", "name", "downloadDir", "status", "percentDone", "leftUntilDone", "uploadRatio", "secondsSeeding", "addedDate", "doneDate", "isPrivate", "labels", "files"]
     for _ in range(2):
         req = urllib.request.Request(u, data=json.dumps({"method": "torrent-get", "arguments": {"fields": fields}}).encode(), headers={**H, "X-Transmission-Session-Id": sid})
         try:
@@ -243,7 +258,7 @@ def read_transmission(cfg=None, timeout=None):
     else: raise RuntimeError("it kept asking for a new session")
     if not isinstance(j, dict) or j.get("result") != "success": raise RuntimeError(f"it answered: {str(j.get('result') if isinstance(j, dict) else j)[:80]}")
     ts = [t for t in ((j.get("arguments") or {}).get("torrents") or []) if isinstance(t, dict) and isinstance(t.get("hashString"), str)]
-    out = {}
+    out = {}; reset = 0
     for t in ts:
         d_ = t.get("downloadDir")
         if not isinstance(d_, str) or not d_.startswith("/"): continue
@@ -251,9 +266,10 @@ def read_transmission(cfg=None, timeout=None):
         info = {"client": "Transmission", "name": str(t.get("name") or ""), "state": TR_STATUS.get(t.get("status"), "unknown") if isinstance(t.get("status"), int) else "unknown",
                 "ratio": max(0.0, _num(t.get("uploadRatio"))), "seeding_days": max(0.0, _num(t.get("secondsSeeding"))) / 86400, "label": str(labels[0]) if labels else "",
                 "finished": done, "id": t["hashString"], "private": t.get("isPrivate") if isinstance(t.get("isPrivate"), bool) else None}
+        reset += clock_check(info, t.get("addedDate"), t.get("doneDate"))
         for f in t.get("files") if isinstance(t.get("files"), list) else []:
             if isinstance(f, dict) and isinstance(f.get("name"), str) and f["name"]: _hold(out, map_client_path(os.path.join(d_, f["name"])), info)
-    CLIENT_STATUS["Transmission"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents"}; return out
+    CLIENT_STATUS["Transmission"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents" + clock_note(reset), "reset": reset}; return out
 
 SAB_DONE = {"completed": "finished", "failed": "failed"}
 def read_sabnzbd(cfg=None, timeout=None):
@@ -1067,8 +1083,20 @@ def shared_sentence(hs):
     """#44: a file several torrents share cannot go through one torrent's removal."""
     names = sorted({str(h.get("client")) for h in hs}); where = " and ".join(names)
     return f"{len({_hid(h) for h in hs})} torrents share this file (cross-seeding), and Dedupearr removes one torrent at a time, so the file stays where they expect it. Remove them in {where} (keep their files) and the next scan offers the move."
+def clock_sentence(hs):
+    """#50: a torrent on this file whose client's seeding count is far below its age. Said, never acted on: the rule still uses the client's number."""
+    hit = [h for h in hs or [] if isinstance(h, dict) and isinstance(h.get("clock"), dict)]
+    if not hit: return ""
+    h = hit[0]; k = h["clock"]; since, seed = _num(k.get("since_days")), _num(k.get("seeding_days")); who = str(h.get("client") or "The client")
+    more = f" (and for {len(hit) - 1} more torrent{'s' if len(hit) > 2 else ''} on this file)" if len(hit) > 1 else ""
+    return (f"{who}'s seeding clock looks reset{more}: the torrent {'finished' if k.get('from') == 'finished' else 'was added'} {since:.0f} days ago, but {who} reports "
+            f"{seed:.0f} day{'' if round(seed) == 1 else 's'} of seeding. A client stopped without saving loses this count, and a paused or queued torrent counts less too; your seeding rule still goes by {who}'s number.")
 def holders_sentence(hs, unk=None):
-    """What the clients say about one file: every torrent on it counts (#44), and a client that was not heard from leaves it unknown (#43)."""
+    """What the clients say about one file: every torrent on it counts (#44), and a client that was not heard from leaves it unknown (#43).
+    A seeding clock that looks reset is said at the end (#50)."""
+    said = _holders_sentence(hs, unk); clock = clock_sentence(hs)
+    return said + (" " + clock if clock and clock not in said else "")
+def _holders_sentence(hs, unk=None):
     ci = holding_longest(hs); others = len({_hid(h) for h in hs}) - 1 if hs else 0
     if unk: return (seed_sentence(ci, can_go=False) + " " if ci else "") + unknown_sentence(unk, bool(hs))
     if others <= 0: return seed_sentence(ci)
@@ -1080,6 +1108,10 @@ def split_sentence(sp):
     when = f"{datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d}" if isinstance(sp, dict) and isinstance(sp.get("at"), (int, float)) else "an earlier day"
     return f"Merged on {when}, came apart again - something on the server copies files between disks; merging again won't stick until that stops."
 def sentence(v):
+    """The row's sentence. Whatever the verdict, a torrent on the file whose seeding clock looks reset is said once at the end (#50)."""
+    said = _sentence(v); hs = _j(v, "holders") or ([_j(v, "client")] if _j(v, "client") else []); clock = clock_sentence(hs)
+    return said + (" " + clock if clock and clock not in said else "")
+def _sentence(v):
     code, size, twin = v["code"], human(v["size"]), v.get("twin")
     t = friendly_title(twin) if twin else ""
     ci = _j(v, "client"); hs = _j(v, "holders") or ([ci] if ci else []); unk = _j(v, "unknown") if v.get("kind", "download") == "download" else None
@@ -1740,6 +1772,8 @@ def about(c):
     errs = errors_recent()
     health.append({"level": "warn", "text": f"{len(errs)} error{'s' if len(errs) != 1 else ''} in the last 24 hours; the newest: {errs[-1]['text'][:120]}"} if errs else {"level": "ok", "text": "No errors in the last 24 hours."})
     for name, st_ in sorted(client_status().items()): health.append({"level": "ok" if st_["ok"] and not st_.get("warn") else "warn", "text": f"{name}: {st_['note']}" if st_["ok"] else f"{name} answered, but {st_['note']}" if st_.get("answered") else f"{name} could not be read: {st_['note']}"})
+    for name, st_ in sorted(client_status().items()):   # #50: said, never acted on
+        if (n := int(_num(st_.get("reset")))) > 0: health.append({"level": "warn", "text": f"{name}'s seeding clock looks reset for {n} torrent{'s' if n != 1 else ''}: each finished a week or more ago, but {name} reports less than half of that time as seeding. A client stopped without saving (killed, or out of memory) loses this count; a paused or queued torrent counts less too. Your seeding rule still goes by {name}'s number, so these wait longer than their age suggests."})
     if (unk := clients_unknown()): health.append({"level": "warn", "text": "No file in the download folders is called free, and none of them is offered for a fix, until a scan hears from every download client: " + "; ".join(w for w, _ in unk) + "."})   # #43
     if (n_split := c.execute("SELECT COUNT(*) FROM verdict WHERE split IS NOT NULL AND code='DUPLICATE_COPY'").fetchone()[0]):   # #49
         health.append({"level": "warn", "text": f"{n_split} download{'s' if n_split != 1 else ''} that Dedupearr merged with the library file came apart again: something on the server copies files between disks (a disk balancer, or a mover that copies instead of moving). Merging again won't stick until that stops, so {'they are' if n_split != 1 else 'it is'} left out of 'can go right now'."})

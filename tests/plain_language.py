@@ -94,4 +94,12 @@ check("a merge that came apart again: the row says when, what happened and that 
       "Merged on " in s_ and "came apart again" in s_ and "won't stick" in s_ and s_.endswith(".") and not CODE.search(s_) and "/data/" not in s_ and "12345" not in s_, s_)
 check("... and the plan says it before the steps, as a full sentence", "came apart again" in steps[0] and steps[0].endswith(".") and not CODE.search(steps[0]) and len(steps) > 1, steps)
 check("... a missing date still reads as words", "an earlier day" in d.split_sentence({}) and "an earlier day" in d.split_sentence(None))
+# #50: a seeding clock that looks reset is said once on every row the torrent holds, in plain words
+ck = {"client": "Deluge", "id": "a", "ratio": 0.1, "seeding_days": 1.0, "finished": True, "private": True, "clock": {"since_days": 45.2, "seeding_days": 1.0, "from": "finished"}}
+for code in ("SEEDING_ONLY", "DUPLICATE_HEADER", "LEFTOVER", "LINKED_SEED"):
+    s_ = d.sentence({"code": code, "path": "/data/torrents/tv/Show.S01E01.mkv", "size": 4_200_000_000, "twin": "/data/media/tv/Show/Show - S01E01.mkv", "kind": "download", "client": json.dumps(ck), "clients_known": True})
+    check(f"{code}, a seeding clock that looks reset: said once, with the client, the days and what it means, as full sentences without codes",
+          s_.count("seeding clock looks reset") == 1 and "Deluge's seeding clock looks reset: the torrent finished 45 days ago, but Deluge reports 1 day of seeding." in s_ and s_.endswith(".") and not CODE.search(s_), s_[-300:])
+s_ = d.clock_sentence([dict(ck, clock={"since_days": 30, "seeding_days": 0.2, "from": "added"}), dict(ck, id="b")])
+check("... a clock known only from the add date says 'was added', and two torrents with a reset clock say so", "the torrent was added 30 days ago" in s_ and "0 days of seeding" in s_ and "(and for 1 more torrent on this file)" in s_, s_)
 bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

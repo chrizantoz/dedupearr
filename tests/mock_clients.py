@@ -4,7 +4,8 @@ the arrs' Download Clients list recorded 2026-11-18; Plex's library list and pag
 not recorded from a real server). start(world, port) -> server; world = {"deluge": [torrents], "nzbget": [history], "qbit": [torrents],
 "rtorrent": [...], "transmission": [...], "sab": [history], "arr": {app: [history records]}, "downloadclients": {app: [entries]}}.
 A download-client entry whose host is "@mock" points at this server, so discovery from the arrs finds the fake clients.
-Each torrent: {"id", "name", "save_path", "files": [relative paths], "state", "ratio", "seeding_time", "label", "finished"}."""
+Each torrent: {"id", "name", "save_path", "files": [relative paths], "state", "ratio", "seeding_time", "label", "finished"}; "added"/"completed"
+(epoch) default to the seeding time before now, so a test sets them only to make a seeding clock look reset (#50)."""
 import json, re, threading, time, urllib.parse, xmlrpc.client
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -159,7 +160,8 @@ def start(world, port=0, host="127.0.0.1", mangle_seed=None):
             n = int(self.headers.get("Content-Length") or 0); return self.rfile.read(n) if n else b""
         def do_GET(self):
             u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
-            if u.path.startswith("/qbit/api/v2/torrents/info"): return self._send([{"hash": t["id"], "name": t["name"], "save_path": t["save_path"], "state": t["state"], "ratio": t["ratio"], "seeding_time": t["seeding_time"], "category": t.get("label", ""), "progress": 1.0 if t.get("finished", True) else 0.5} for t in world.get("qbit", [])])
+            if u.path.startswith("/qbit/api/v2/torrents/info"): return self._send([{"hash": t["id"], "name": t["name"], "save_path": t["save_path"], "state": t["state"], "ratio": t["ratio"], "seeding_time": t["seeding_time"], "category": t.get("label", ""), "progress": 1.0 if t.get("finished", True) else 0.5,
+                                                                                    "added_on": int(t.get("added") or time.time() - t["seeding_time"] - 3600), "completion_on": int(t.get("completed") or time.time() - t["seeding_time"]) if t.get("finished", True) else -1} for t in world.get("qbit", [])])
             if u.path.startswith("/qbit/api/v2/torrents/files"):
                 t = next((t for t in world.get("qbit", []) if t["id"] == q.get("hash", [""])[0]), None); return self._send([{"name": f, "size": 1, "progress": 1} for f in (t["files"] if t else [])])
             for app in ("sonarr", "radarr", "whisparr", "sportarr", "lidarr"):
@@ -208,7 +210,8 @@ def start(world, port=0, host="127.0.0.1", mangle_seed=None):
                 elif m == "web.get_hosts": res = [["ae16eb61ae16eb61", "127.0.0.1", 58846, "localclient"]]
                 elif m == "web.connect": world["_deluge_connected"] = True; res = ["core.add_torrent_file"]
                 elif m == "core.get_torrents_status":
-                    res = {t["id"]: {"name": t["name"], "save_path": t["save_path"], "state": t["state"], "ratio": t["ratio"], "seeding_time": t["seeding_time"], "time_added": 1783706283, "label": t.get("label", ""), "total_size": 1,
+                    res = {t["id"]: {"name": t["name"], "save_path": t["save_path"], "state": t["state"], "ratio": t["ratio"], "seeding_time": t["seeding_time"], "time_added": int(t.get("added") or time.time() - t["seeding_time"] - 3600),
+                                     "completed_time": int(t.get("completed") or time.time() - t["seeding_time"]) if t.get("finished", True) else 0, "label": t.get("label", ""), "total_size": 1,
                                      "is_finished": t.get("finished", True), "private": t.get("private", False), "progress": 100.0 if t.get("finished", True) else 50.0, "files": [{"index": i, "path": f, "size": 1, "offset": 0} for i, f in enumerate(t["files"])]} for t in world.get("deluge", [])}
                 elif m == "core.remove_torrent" and world.get("_remove_fails"): return self._send({"result": None, "error": {"message": "Torrent is busy", "code": 4}, "id": r.get("id")})
                 elif m == "core.remove_torrent": world.setdefault("_removed", []).append((p[0], p[1])); world["deluge"] = [t for t in world["deluge"] if t["id"] != p[0]]; res = True
@@ -239,7 +242,7 @@ def start(world, port=0, host="127.0.0.1", mangle_seed=None):
                     b = b"<h1>409: Conflict</h1>"; self.send_response(409); self.send_header("X-Transmission-Session-Id", "sid-test"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b); return
                 r = json.loads(raw or b"{}")
                 if r.get("method") == "torrent-get":
-                    return self._send({"arguments": {"torrents": [{"addedDate": 1794992153, "doneDate": 1794992153 if t["done"] >= 1 else 0, "downloadDir": t["dir"], "error": 0, "errorString": "",
+                    return self._send({"arguments": {"torrents": [{"addedDate": int(t.get("added") or time.time() - t["seeding"] - 3600), "doneDate": int(t.get("completed") or time.time() - t["seeding"]) if t["done"] >= 1 else 0, "downloadDir": t["dir"], "error": 0, "errorString": "",
                                                                     "files": [{"begin_piece": 0, "bytesCompleted": 1, "end_piece": 1, "length": 1, "name": f} for f in t["files"]], "hashString": t["hash"], "id": t["id"], "isFinished": False,
                                                                     "isPrivate": t["private"], "labels": t.get("labels", []), "leftUntilDone": 0 if t["done"] >= 1 else 1000, "name": t["name"], "percentDone": t["done"], "secondsSeeding": t["seeding"],
                                                                     "status": t["status"], "totalSize": 1, "uploadRatio": t["ratio"]} for t in world.get("transmission", [])]}, "result": "success", "tag": r.get("tag")})

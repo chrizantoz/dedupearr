@@ -21,6 +21,7 @@ The left column is the internal code (handy when searching the code or the API);
 | LIBRARY_ONLY | one copy, in the library | 0 |
 | LIBRARY_TWIN | two names inside the library share one file | 0 |
 | DUPLICATE_COPY | library file and download are two files with identical content (checksums match) | the file's size |
+| (any download row) seeding clock looks reset | a finished torrent whose client reports less than half the time since it finished as seeding, a week or more short; said on the row and in About, never acted on (the rule keeps the client's number) | unchanged |
 | DUPLICATE_COPY, merged before | a pair Dedupearr relinked that is two files again (something copies files between disks); the row says when it was merged, About counts them, and it is left out of "can go right now", the morning message's figure and bulk; its own button still works | the file's size |
 | DUPLICATE_HEADER | same, except the first megabyte: a tag or title was edited in place on one copy; never to be relinked | the file's size |
 | LOOKALIKE | same size as a library file, different content | 0 |
