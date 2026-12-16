@@ -40,7 +40,7 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("relink does not lock the library file", 'for p in (v["path"], v.get("twin") or ""): toks.append(', 'for p in (v["path"],): toks.append('),
     ("Put back ignores the lock Auditarr holds", 'try: tok = lock_take(r["orig"], "putting a file back from the holding bin") if r else None', 'try: tok = None'),
     ("relink trusts the scan and skips the byte comparison", 'if not same: return 409', 'if False: return 409'),
-    ("relink leaves a half-done change when the link fails", 'try: os.link(twin, path)\n    except OSError as e: return undo(', 'try: os.link(twin, path)\n    except OSError as e: return 500, {"error": "x"}; undo('),
+    ("relink leaves a half-done change when the link fails", 'res = _settle(c, row, finish=False)   # put back the half', 'res = "undone"   # put back the half'),
     ("Put back after a relink overwrites something new", '(so.st_ino, so.st_size) == (r["link_ino"], r["size"]) and so.st_nlink >= 2', 'True'),
     ("remove fix rides along with 'Move all'", 'not (kind == "remove" and ci and ci.get("client") in REMOVE_READERS)', 'True'),
     ("remove fix leaves the file in the bin when the client refuses", 'back, _ = restore_held(c, obj["held_id"])', 'back = 0'),
@@ -79,6 +79,9 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("remove fix ignores a torrent added since the scan", 'if new: return f"{new[0][\'client\']} now holds this file', 'if False: return f"{new[0][\'client\']} now holds this file'),
     ("remove fix takes a pack although another torrent shares one of its files", 'if shared: return [], 0, f"another torrent also holds', 'if False: return [], 0, f"another torrent also holds'),
     ("remove fix forgets a client found through an arr after a restart", 'saved = _saved_plan().get(kind) or {}', 'saved = {}'),
+    ("holding bin moves a file before its record is saved", 'row["link_ino"])).lastrowid; c.commit()', 'row["link_ino"])).lastrowid'),
+    ("holding bin forgets a move cut short by a crash", "for r in c.execute(\"SELECT * FROM held WHERE state='moving'\").fetchall():", "for r in []:"),
+    ("relink leaves the download's name missing for a moment", 'os.link(path, dest); os.link(link_to, relink_tmp(path, hid)); os.rename(relink_tmp(path, hid), path)', 'os.rename(path, dest); os.link(link_to, path)'),
     ("relink goes on while a client downloads the file right now", 'if (err := changed_now(path, v, fresh, "relink")): return 409', 'if False: return 409'),
 ]
 arg = sys.argv[1] if len(sys.argv) > 1 else str(datetime.date.today().timetuple().tm_yday % len(MUTANTS))

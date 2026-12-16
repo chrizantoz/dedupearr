@@ -711,7 +711,9 @@ def db():
     CREATE TABLE IF NOT EXISTS held(id INTEGER PRIMARY KEY AUTOINCREMENT, orig TEXT, held TEXT, size INTEGER, dev INTEGER, ino INTEGER, at REAL, kind TEXT, why TEXT,
         restored REAL, purged REAL, note TEXT);
     """)
-    if "link_ino" not in {r[1] for r in c.execute("PRAGMA table_info(held)")}: c.execute("ALTER TABLE held ADD COLUMN link_ino INTEGER")   # P3.3: the hardlink a relink left at the old place
+    hcols = {r[1] for r in c.execute("PRAGMA table_info(held)")}
+    if "link_ino" not in hcols: c.execute("ALTER TABLE held ADD COLUMN link_ino INTEGER")   # P3.3: the hardlink a relink left at the old place
+    if "state" not in hcols: c.execute("ALTER TABLE held ADD COLUMN state TEXT")   # #47: 'moving' while a move is under way (written before the file moves), 'lost' when a cut-short move found the file at neither place; NULL = done
     cols = {r[1] for r in c.execute("PRAGMA table_info(verdict)")}
     for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT")):   # holders: #44, unknown: #43
         if col not in cols: c.execute(f"ALTER TABLE verdict ADD COLUMN {col} {typ}")
@@ -1203,18 +1205,20 @@ def hold_target(path, now):
     return os.path.join(HOLDING_DIR, time.strftime("%Y-%m-%d", time.localtime(now)), os.path.normpath(path).lstrip(os.sep))
 def under_roots(path):
     n = os.path.normpath(path); return any(n.startswith(os.path.normpath(r) + os.sep) for r in SCAN_ROOTS) and not n.startswith(os.path.normpath(HOLDING_DIR) + os.sep)
-def hold_file(c, path, kind, why, now=None):
+def hold_file(c, path, kind, why, now=None, link_to=None):
     """Move one file into the holding bin after checking it is still the file the scan judged. Returns (code, obj). Nothing is ever deleted here.
-    Refused while Auditarr is changing the same file."""
+    Refused while Auditarr is changing the same file. link_to (a relink): the library file takes the file's name in the same step."""
     if not under_roots(path): return 400, {"error": "that file is outside the folders Dedupearr scans"}
     f = c.execute("SELECT path FROM file WHERE path=?", (path,)).fetchone()   # the lock looks at the disk too, so it only ever gets a path the scan recorded (CodeQL #13)
     if not f: return 409, {"error": "the last scan has no record of that file, so nothing was moved; scan again and look at the row once more"}
     path = f["path"]
     try: tok = lock_take(path, "moving it to the holding bin")
     except FileBusy as e: return 409, {"error": str(e)}
-    try: return _hold_file(c, path, kind, why, now)
+    try: return _hold_file(c, path, kind, why, now, link_to)
     finally: lock_drop(tok)
-def _hold_file(c, path, kind, why, now=None):
+MOVING = set()   # #47: held rows whose move this process is making right now; reconcile_holding never settles them under its feet
+def relink_tmp(orig, hid): return os.path.join(os.path.dirname(orig), f".dedupearr-relink-{hid}.tmp")   # the library's spare name, beside the download, for one step
+def _hold_file(c, path, kind, why, now=None, link_to=None):
     now = now or time.time()
     if not under_roots(path): return 400, {"error": "that file is outside the folders Dedupearr scans"}
     f = c.execute("SELECT path, dev, ino, size FROM file WHERE path=?", (path,)).fetchone()   # only a file the scan itself recorded, and from here on the recorded path (CodeQL #3-#8)
@@ -1227,19 +1231,78 @@ def _hold_file(c, path, kind, why, now=None):
     dest = hold_target(path, now)
     if os.path.lexists(dest): return 409, {"error": "the holding bin already holds a file at that place; nothing was moved"}
     try:
+        lt = os.lstat(link_to) if link_to else None
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if os.stat(os.path.dirname(dest)).st_dev != st.st_dev: return 409, {"error": "the holding bin is on another disk than the file, so moving would mean copying; nothing was moved. Set HOLDING_DIR inside the same share."}
-        os.rename(path, dest)
     except OSError as e:
         if e.errno in (30, 13, 1): return 409, {"error": READ_ONLY_NOTE}   # EROFS, EACCES, EPERM
         return 500, {"error": f"the move failed, nothing was changed: {e.strerror or e}"}
-    hid = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why) VALUES(?,?,?,?,?,?,?,?)", (path, dest, st.st_size, st.st_dev, st.st_ino, now, kind, why[:300])).lastrowid
-    c.execute("DELETE FROM verdict WHERE path=?", (path,)); c.execute("DELETE FROM file WHERE path=?", (path,)); c.commit()
+    # #47: the record is written before the file moves, marked 'moving'. A process that dies, or a database that is busy, between the move and
+    # its record can then never leave a file in the bin that nothing records (no Put back, never deleted): reconcile_holding finishes or undoes the step
+    row = {"orig": path, "held": dest, "dev": st.st_dev, "ino": st.st_ino, "link_ino": lt.st_ino if lt else None, "kind": kind}
+    try: row["id"] = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,state,link_ino) VALUES(?,?,?,?,?,?,?,?,'moving',?)", (path, dest, st.st_size, st.st_dev, st.st_ino, now, kind, why[:300], row["link_ino"])).lastrowid; c.commit()
+    except sqlite3.Error as e: _rollback(c); return 503, {"error": f"the database is busy ({e}), so nothing was moved; try again in a minute"}
+    hid = row["id"]; MOVING.add(hid)
+    try:
+        try:
+            if link_to:   # link-then-rename (#47): the copy first gets a second name in the bin, then the library file takes the download's name in one step, so the name is never missing
+                os.link(path, dest); os.link(link_to, relink_tmp(path, hid)); os.rename(relink_tmp(path, hid), path)
+            else: os.rename(path, dest)
+        except OSError as e:
+            res = _settle(c, row, finish=False)   # put back the half that happened: the file stays at its place, no extra name left in the bin
+            if link_to: return 500, {"error": ("The two files sit on different disks of the pool, and one file cannot have a name on two disks." if e.errno == 18 else f"The hardlink could not be made ({e.strerror or e}).") + (" The copy is back in its place; nothing was changed." if res == "undone" else " Part of it could not be put back; it is written on the About tab.")}
+            if e.errno in (30, 13, 1): return 409, {"error": READ_ONLY_NOTE}   # EROFS, EACCES, EPERM
+            return 500, {"error": f"the move failed, nothing was changed: {e.strerror or e}"}
+        try: c.execute("UPDATE held SET state=NULL WHERE id=?", (hid,)); c.execute("DELETE FROM verdict WHERE path=?", (path,)); c.execute("DELETE FROM file WHERE path=?", (path,)); c.commit()
+        except sqlite3.Error as e:   # the move happened but cannot be recorded as done: undo it, so nothing changed that the page does not know
+            _rollback(c); res = _settle(c, row, finish=False)
+            return 503, {"error": f"the database is busy ({e}), so the move was undone" + ("; nothing was changed. Try again in a minute." if res == "undone" else ". It is finished or undone on the next scan.")}
+    finally: MOVING.discard(hid)
     record_action(c, "on", kind, path, why, f"moved to the holding bin; kept {HOLD_DAYS} days, Put back undoes it", {"held_id": hid})
     return 200, {"ok": True, "dry_run": False, "held_id": hid, "dest": dest, "frees": st.st_size, "frees_h": human(st.st_size),
                  "note": f"Moved to the holding bin. {human(st.st_size)} comes back after {HOLD_DAYS} days; Put back (Actions tab) undoes it until then."}
 def stat_regular(st):
     import stat as _st; return _st.S_ISREG(st.st_mode)
+def _rollback(c):
+    try: c.rollback()
+    except Exception: pass
+def _settle(c, r, finish=True):
+    """#47: a held row still marked 'moving'. Looks at the disk and either finishes the record (finish=True and the move is complete) or puts
+    everything back the way it was: the file at its old name, no extra name left in the bin. A download name is never left missing, and the last name
+    of a library file is never replaced. Returns 'done', 'undone' or 'lost'."""
+    def ino(p):
+        try: x = os.lstat(p)
+        except OSError: return None
+        return x.st_ino if stat_regular(x) and x.st_dev == r["dev"] else None
+    orig, dest, copy, link = r["orig"], r["held"], r["ino"], r["link_ino"]; tmp = relink_tmp(orig, r["id"])
+    done = ("UPDATE held SET state=NULL, note=? WHERE id=?", ("a move cut short (a restart or a busy database) was finished afterwards", r["id"])); gone = ("DELETE FROM held WHERE id=?", (r["id"],))
+    try:
+        if link and ino(tmp) == link: os.remove(tmp)   # the library's spare name a relink made and had not used
+        at_o, at_d = ino(orig), ino(dest)
+        if at_d == copy and at_o == copy: os.remove(dest); res, sql = "undone", gone   # a second name of a file that never left its place
+        elif at_d == copy and at_o is None:
+            if finish and not link: res, sql = "done", done   # moved: only the record was missing
+            else: os.rename(dest, orig); res, sql = "undone", gone   # back to its old name; a download name is never left missing
+        elif at_d == copy and link and at_o == link:
+            if finish or os.lstat(orig).st_nlink < 2: res, sql = "done", done   # relinked (or the library has no other name left: the copy stays in the bin, recorded)
+            else: os.rename(dest, orig); res, sql = "undone", gone   # the copy takes its name back from the library's second name
+        elif at_d == copy: res, sql = "done", done   # something new sits at the old name: the copy stays in the bin, recorded, and Put back waits for that place
+        elif at_o == copy: res, sql = "undone", gone   # it never moved
+        else: res, sql = "lost", ("UPDATE held SET state='lost', note=? WHERE id=?", ("a move cut short found the file at neither place, so it was left alone", r["id"]))
+    except OSError as e: note_error(f"holding bin: a move cut short could not be settled for {orig}: {e}"); return "lost"
+    try: c.execute(*sql); (c.execute("DELETE FROM verdict WHERE path=?", (orig,)), c.execute("DELETE FROM file WHERE path=?", (orig,))) if res == "done" else None; c.commit()
+    except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not record how a cut-short move ended ({e}); the next start looks again")
+    if res == "lost": note_error(f"holding bin: a move cut short found {orig} at neither place; nothing was deleted")
+    return res
+def reconcile_holding(c):
+    """#47: on start and before each scan, settle every move that was cut short between writing its record and marking it done."""
+    out = {}
+    for r in c.execute("SELECT * FROM held WHERE state='moving'").fetchall():
+        if r["id"] in MOVING: continue   # this process is making that move right now
+        res = _settle(c, dict(r)); out[res] = out.get(res, 0) + 1
+        record_action(c, "on", "settle", r["orig"], "a move into the holding bin was cut short", {"done": "the file is in the holding bin; Put back returns it", "undone": "the file is back at its old place", "lost": "the file is at neither place; left alone"}[res])
+    if out: log("holding bin: moves cut short settled: " + ", ".join(f"{n} {k}" for k, n in out.items()))
+    return out
 def restore_held(c, hid):
     """Put a held file back where it was. Refuses when its old place is taken or the file in the bin is not the one that went in,
     or while Auditarr is changing the file that sits at its old place (after a relink that is the library file)."""
@@ -1253,6 +1316,7 @@ def _restore_held(c, hid):
     if not r: return 404, {"error": "nothing like that in the holding bin"}
     if r["restored"]: return 409, {"error": "already put back"}
     if r["purged"]: return 409, {"error": f"its {HOLD_DAYS} days ran out and it was deleted; it cannot come back"}
+    if r["state"]: return 409, {"error": "its move into the holding bin was cut short and is settled on the next scan; nothing was moved"}   # #47
     try: st = os.lstat(r["held"])
     except FileNotFoundError: return 409, {"error": "the file is no longer in the holding bin (someone moved it by hand)"}
     if (st.st_ino, st.st_size) != (r["ino"], r["size"]): return 409, {"error": "the file in the holding bin is not the one that went in, so it is left alone"}
@@ -1275,8 +1339,8 @@ def tidy_holding(d):
 def purge_holding(c, now=None, everything=False):
     """Delete what has waited HOLD_DAYS in the holding bin, but only a file that is still the one that went in. Returns (files, bytes).
     everything=True is 'Delete all now' on the Actions tab: every file in the bin goes at once, its days left or not."""
-    now = now or time.time(); n = b = 0
-    for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND at < ?", (now + 1 if everything else now - HOLD_DAYS * 86400,)).fetchall():
+    now = now or time.time(); n = b = 0; reconcile_holding(c)
+    for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL AND at < ?", (now + 1 if everything else now - HOLD_DAYS * 86400,)).fetchall():
         try: st = os.lstat(r["held"])
         except FileNotFoundError: c.execute("UPDATE held SET purged=?, note=? WHERE id=?", (now, "already gone from the bin", r["id"])); continue
         if (st.st_ino, st.st_size) != (r["ino"], r["size"]): c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: not the file that went in", r["id"])); continue
@@ -1299,7 +1363,7 @@ def ui_purge(c, sure):
     return 200, {"ok": True, "done": n, "frees": b, "frees_h": human(b), "left": left, "note": note}
 def holding(c, now=None):
     now = now or time.time(); out = []
-    for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL ORDER BY at DESC").fetchall():
+    for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL ORDER BY at DESC").fetchall():
         left = max(0.0, HOLD_DAYS - (now - r["at"]) / 86400)
         out.append({"id": r["id"], "orig": r["orig"], "title": friendly_title(r["orig"]), "size": r["size"], "size_h": human(r["size"]), "kind": r["kind"], "why": r["why"],
                     "when": datetime.datetime.fromtimestamp(r["at"]).isoformat(timespec="minutes"), "days_left": round(left, 1), "note": r["note"] or ""})
@@ -1462,21 +1526,15 @@ def _relink_fix(c, v, steps, now=None, tick=None, fresh=None):
     if not same: return 409, {"error": "the two files are not identical byte for byte after all, so nothing was changed; the next scan judges them again"}
     st, err = look()
     if not st or [(s.st_size, s.st_mtime_ns) for s in st] != before: return 409, {"error": err or "one of the two files was written to during the comparison, so nothing was changed"}
-    code, obj = hold_file(c, path, "relink", f"{v['code']}: " + " | ".join(steps), now)
+    code, obj = hold_file(c, path, "relink", f"{v['code']}: " + " | ".join(steps), now, link_to=twin)   # #47: link-then-rename, the download's name is never missing
     if code != 200: return code, obj
-    def undo(msg):
-        try:
-            if os.path.lexists(path) and os.lstat(path).st_ino == st[1].st_ino: os.remove(path)   # only ever the link this fix just made
-        except OSError: pass
-        back, _ = restore_held(c, obj["held_id"])
+    try: a, b, h = os.lstat(path), os.lstat(twin), os.lstat(obj["dest"]); one = a.st_ino == b.st_ino and a.st_dev == b.st_dev and b.st_nlink >= 2 and h.st_ino == st[0].st_ino
+    except OSError: one = False
+    if not one:   # the original copy is kept in the bin until this is verified; Put back swaps it in again
+        back, _ = restore_held(c, obj["held_id"]); msg = "After linking, the two names were not one file."
         record_action(c, "on", "relink", path, msg, "the copy was put back; nothing was changed" if back == 200 else "the copy waits in the holding bin, Put back returns it")
         return 500, {"error": msg + (" The copy is back in its place; nothing was changed." if back == 200 else " The copy waits in the holding bin; Put back (Actions tab) returns it.")}
-    try: os.link(twin, path)
-    except OSError as e: return undo("The two files sit on different disks of the pool, and one file cannot have a name on two disks." if e.errno == 18 else f"The hardlink could not be made ({e.strerror or e}).")
-    try: a, b = os.lstat(path), os.lstat(twin); one = a.st_ino == b.st_ino and a.st_dev == b.st_dev and b.st_nlink >= 2
-    except OSError: one = False
-    if not one: return undo("After linking, the two names were not one file.")
-    c.execute("UPDATE held SET link_ino=?, note=? WHERE id=?", (b.st_ino, "its old name now points at the library file; Put back swaps this copy back in", obj["held_id"])); c.commit()
+    c.execute("UPDATE held SET note=? WHERE id=?", ("its old name now points at the library file; Put back swaps this copy back in", obj["held_id"])); c.commit()
     record_action(c, "on", "relink", path, f"linked to the library file {twin}", "done; both names are one file, the old copy waits in the holding bin")
     obj["note"] = "Done: the download's name now points at the library file, so both are one file" + (f" and {ci['client']} keeps seeding it" if ci and not is_usenet(ci) else "") + f". The old copy waits in the holding bin; {obj['frees_h']} comes back after {HOLD_DAYS} days, and Put back (Actions tab) undoes it until then."
     return 200, obj
@@ -2372,6 +2430,8 @@ def main():
         return 0 if r else 1
     if a.daemon:
         lock_sweep()   # markers left from before a restart mean nothing now
+        try: c0 = db(); reconcile_holding(c0); c0.close()   # #47: a move cut short by the restart is finished or undone before anything else
+        except Exception as e: note_error(f"holding bin: could not settle moves cut short: {e}")
         threading.Thread(target=scheduler, daemon=True).start(); serve(); return 0
     ap.print_help(); return 2
 

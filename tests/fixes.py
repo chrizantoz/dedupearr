@@ -307,4 +307,72 @@ world["deluge"].append(TT); d.scan(now=now); r = row(TW); TT["finished"] = False
 check("relink: a client that is downloading the file again right now (the scan said finished) stops the relink, and nothing changes",
       r["fix_kind"] == "relink" and code == 409 and "downloading this file right now" in obj.get("error", "") and os.path.exists(TW) and os.lstat(TW).st_nlink == 1, (r["fix_kind"], code, obj))
 d.FIX_MODE = "dryrun"
+# ---- #47 (2026-12-16): a move is recorded before it happens. A process that dies, or a database that is busy, between the move and its record
+# never leaves a file in the holding bin that nothing records (no Put back, never deleted), and a relink never leaves the download's name missing
+import sqlite3  # noqa: E402
+class Crash(BaseException): pass   # the process dies here: nothing after this line runs, and what was not committed is lost
+class Conn:   # the app's connection, with one chosen statement dying or one commit finding the database busy
+    def __init__(s, c, die_on=None, busy_commit=None): s.c, s.die_on, s.busy_commit, s.n = c, die_on, busy_commit, 0
+    def execute(s, sql, *a):
+        if s.die_on and sql.startswith(s.die_on): raise Crash()
+        return s.c.execute(sql, *a)
+    def commit(s):
+        s.n += 1
+        if s.n == s.busy_commit: raise sqlite3.OperationalError("database is locked")
+        return s.c.commit()
+    def rollback(s): return s.c.rollback()
+def died(fn):
+    try: fn()
+    except Crash: c.rollback()   # the dead process's open transaction is gone
+def pending(p):
+    c2 = d.db(); out = [dict(r) for r in c2.execute("SELECT * FROM held WHERE orig=? AND restored IS NULL AND purged IS NULL", (p,))]; c2.close(); return out
+def in_bin(name): return [os.path.join(dp, f) for dp, _, fs in os.walk(d.HOLDING_DIR) for f in fs if f == name]
+d.FIX_MODE = "on"; CR = [fake_disk.blob(os.path.join(TV, f"Nobody.Knows.crash{k}.mkv"), 2, f"unique-crash{k}") for k in (1, 2, 3)]; d.scan(now=now); inos = [os.lstat(x).st_ino for x in CR]
+died(lambda: d.hold_file(Conn(c, die_on="UPDATE held SET state=NULL"), CR[0], "bin", "test")); hr = pending(CR[0])
+check("holding bin, process dies right after the move: the file is in the bin and its record was saved first (marked as a move under way)", not os.path.exists(CR[0]) and len(hr) == 1 and hr[0]["state"] == "moving" and os.lstat(hr[0]["held"]).st_ino == inos[0], hr)
+check("holding bin: a move under way is not listed for Put back and cannot be put back by hand yet", not any(h["orig"] == CR[0] for h in d.holding(c)["items"]) and d.restore_held(c, hr[0]["id"])[0] == 409)
+out = d.reconcile_holding(c); hr = pending(CR[0])
+check("holding bin: on the next start the move is finished: listed, and Put back returns the same file", out.get("done") == 1 and hr[0]["state"] is None and any(h["orig"] == CR[0] for h in d.holding(c)["items"]) and d.restore_held(c, hr[0]["id"])[0] == 200 and os.lstat(CR[0]).st_ino == inos[0], (out, hr))
+_ren = os.rename
+def _die(*a): raise Crash()
+os.rename = _die; died(lambda: d.hold_file(c, CR[1], "bin", "test")); os.rename = _ren
+check("holding bin, process dies after the record but before the move: the file never left", os.lstat(CR[1]).st_ino == inos[1] and pending(CR[1])[0]["state"] == "moving", pending(CR[1]))
+out = d.reconcile_holding(c); check("holding bin: on the next start that record is dropped and the file is untouched", out.get("undone") == 1 and pending(CR[1]) == [] and os.lstat(CR[1]).st_ino == inos[1], out)
+code, obj = d.hold_file(Conn(c, busy_commit=1), CR[1], "bin", "test")
+check("holding bin, database busy before the move: nothing moves and nothing is recorded", code == 503 and "nothing was moved" in obj["error"] and os.lstat(CR[1]).st_ino == inos[1] and pending(CR[1]) == [], (code, obj))
+code, obj = d.hold_file(Conn(c, busy_commit=2), CR[1], "bin", "test")
+check("holding bin, database busy right after the move: the move is undone, no record and no copy is left in the bin", code == 503 and "undone" in obj["error"] and os.lstat(CR[1]).st_ino == inos[1] and pending(CR[1]) == [] and in_bin(os.path.basename(CR[1])) == [], (code, obj))
+died(lambda: d.hold_file(Conn(c, die_on="UPDATE held SET state=NULL"), CR[2], "bin", "test")); d.scan(now=now); n_bin, _ = d.purge_holding(c, time.time() + (d.HOLD_DAYS + 1) * 86400)
+check("holding bin: a cut-short move settled by the next scan is deleted when its days run out, like any other", n_bin >= 1 and in_bin(os.path.basename(CR[2])) == [] and pending(CR[2]) == [], (n_bin, in_bin(os.path.basename(CR[2]))))
+RL = fake_disk.blob(os.path.join(TV, "Crash.Show.S01E01.1080p-GRP.mkv"), 3, "crash-rl"); RLL = fake_disk.blob(os.path.join(DATA, "media", "tv", "Crash Show", "Season 01", "Crash Show - S01E01.mkv"), 3, "crash-rl")
+d.scan(now=now); ino_c, ino_l = os.lstat(RL).st_ino, os.lstat(RLL).st_ino; r = row(RL); _lnk = os.link; spare = lambda: [n for n in os.listdir(TV) if n.startswith(".dedupearr-relink-")]  # noqa: E731
+def lnk_die(a, b):
+    if os.path.basename(b).startswith(".dedupearr-relink-"): raise Crash()
+    return _lnk(a, b)
+os.link = lnk_die; died(lambda: d.ui_fix(c, RL)); os.link = _lnk
+check("relink, process dies while the library file gets its spare name: the download's name is still there, still the copy", r["fix_kind"] == "relink" and os.path.exists(RL) and os.lstat(RL).st_ino == ino_c and os.lstat(RLL).st_nlink == 1, (r["fix_kind"], os.path.exists(RL)))
+out = d.reconcile_holding(c)
+check("relink: on the next start the half step is undone: no second name in the bin, no record", out.get("undone") == 1 and pending(RL) == [] and os.lstat(RL).st_nlink == 1 and in_bin(os.path.basename(RL)) == [] and spare() == [], (out, pending(RL)))
+def ren_die(after):
+    def f(a, b):
+        if os.path.basename(a).startswith(".dedupearr-relink-"):
+            if after: _ren(a, b)
+            raise Crash()
+        return _ren(a, b)
+    return f
+d.scan(now=now); os.rename = ren_die(False); died(lambda: d.ui_fix(c, RL)); os.rename = _ren
+check("relink, process dies just before the library file takes the download's name: the name is still the copy", os.lstat(RL).st_ino == ino_c and os.lstat(RLL).st_nlink == 2 and spare(), (os.lstat(RLL).st_nlink, spare()))
+out = d.reconcile_holding(c)
+check("relink: on the next start the spare name and the second name in the bin are taken away again", out.get("undone") == 1 and pending(RL) == [] and os.lstat(RL).st_nlink == 1 and os.lstat(RLL).st_nlink == 1 and spare() == [] and in_bin(os.path.basename(RL)) == [], out)
+d.scan(now=now); os.rename = ren_die(True); died(lambda: d.ui_fix(c, RL)); os.rename = _ren
+check("relink, process dies right after the last step: the download's name is already the library file", os.lstat(RL).st_ino == ino_l and pending(RL)[0]["state"] == "moving")
+out = d.reconcile_holding(c); hr = pending(RL)
+check("relink: on the next start the record is finished: the copy waits in the bin and Put back swaps it in again", out.get("done") == 1 and hr[0]["state"] is None and os.lstat(hr[0]["held"]).st_ino == ino_c and d.restore_held(c, hr[0]["id"])[0] == 200 and os.lstat(RL).st_ino == ino_c and os.lstat(RLL).st_nlink == 1, (out, hr))
+def lnk_fail(a, b):
+    if os.path.basename(b).startswith(".dedupearr-relink-"): raise OSError(5, "Input/output error")
+    return _lnk(a, b)
+d.scan(now=now); os.link = lnk_fail; code, obj = d.ui_fix(c, RL); os.link = _lnk
+check("relink: the library's spare name cannot be made after the copy got its name in the bin: that name goes again, no record, nothing changed",
+      code == 500 and "back in its place" in obj["error"] and pending(RL) == [] and os.lstat(RL).st_ino == ino_c and os.lstat(RL).st_nlink == 1 and in_bin(os.path.basename(RL)) == [], (code, obj))
+d.FIX_MODE = "dryrun"
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

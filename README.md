@@ -107,7 +107,7 @@ Out of the box the page is open to whoever can reach the port, which at home mea
 ## 🛡️ Is it safe? (yes: nothing is deleted outright)
 
 - **A dry run until you say otherwise.** Out of the box every **Preview fix** shows the exact steps and nothing is moved, linked or deleted. Mount your media read-only (`:ro`) and that is guaranteed by the system, not only by the code.
-- **With fixes on, a file moves before it goes.** Every fix moves the file to a holding bin first. **Put back** undoes it for 14 days; only then is it deleted.
+- **With fixes on, a file moves before it goes.** Every fix moves the file to a holding bin first. **Put back** undoes it for 14 days; only then is it deleted. The move is written down before it happens, so a restart or a busy database half way never leaves a file in the bin that Put back does not know, and a relink never leaves the download's name missing, not even for a moment.
 - **Verdicts need evidence.** A hardlink is a shared inode across the library and the download folder. "Stored twice" needs identical content, confirmed by checksum, and a relink compares every byte again right before the change. "Looks alike" is a same-size file whose content differs, and it is never called waste.
 - **Your seeding rule decides.** A torrent is removed only once it is past your ratio and days, and every client is asked again right before any move, not only the one on the row. A verdict that is unsure gets no button.
 - **No answer is not "free".** While a download client did not answer the last scan, answers under paths Dedupearr cannot see, or an arr uses a client Dedupearr cannot read, no file in the download folders is called free: the row says *Not known yet* and why. A file two torrents share (cross-seeding) waits for both.
