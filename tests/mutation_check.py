@@ -55,6 +55,14 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("settings: changed from outside the home network without a sign-in", 'if direct_local(ip, headers): return True, ""', 'return True, ""'),
     ("settings: a new address keeps the old password", 'if new.get(u, "") != SETTINGS.get(u, "") and SETTINGS.get(u):', 'if False:'),
     ("settings: FIX_MODE settable from the page", 'unknown = [k for k in list(changes) + reset if k not in SETTABLE]', 'unknown = [k for k in list(changes) + reset if k not in SETTABLE and k != "FIX_MODE"]'),
+    ("write gate: nothing checked before a change", 'bad = foreign_request(self.headers, need_json=p != "/login")', 'bad = None'),
+    ("write gate: a change that is not JSON taken (a page elsewhere can post text/plain)", 'if need_json and (headers.get("Content-Type") or "").split(";")[0].strip().lower() != "application/json":', 'if False:'),
+    ("write gate: a page at another address may change things", 'if _hostport(src, url=True) in own_addresses(headers): return None', 'return None'),
+    ("write gate: the browser saying cross-site ignored", 'if (headers.get("Sec-Fetch-Site") or "").strip().lower() in ("cross-site", "same-site"):', 'if False:'),
+    ("write gate: a link on another site signs you out", 'if foreign_request(self.headers, need_json=False): return self._redirect("./")', 'if False: return self._redirect("./")'),
+    ("write gate: every change but the settings open through a proxy without a sign-in", 'if p in WRITE_REFUSAL:   # every other change', 'if False:   # every other change'),
+    ("write gate: loopback through a proxy on the same machine taken for the container itself", 'if v is not None and not _loopback_name(_hostport(v, url=name != "Host")): return False', 'pass'),
+    ("write gate: an empty proxy header ignored", 'return any(headers.get(h) is not None for h in PROXY_HEADERS)', 'return any(headers.get(h) for h in PROXY_HEADERS)'),
     ("shared-mount test: two mounts called one", 'if set(lm) & set(dm) and same_dev:', 'if True:'),
     ("remove fix offered for a client it cannot tell", 'if v["fix_kind"] == "remove" and no_remove_call(ci):', 'if False:'),
     ("Plex: the day of grace removed", 'if now - r["mtime"] < PLEX_GRACE_H * 3600: return None,', 'if False: return None,'),
@@ -76,8 +84,9 @@ for name, old, new in todo:
         else: print(f"FAIL mutant '{name}': anchor text not found in dedupearr.py (update the mutant)"); bad += 1; continue
     tmp = tempfile.mkdtemp(prefix="dedupearr-mut-")
     shutil.copytree(os.path.join(ROOT, "tests"), os.path.join(tmp, "tests"), ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copy(os.path.join(ROOT, "ui.html"), tmp)   # tests/auth.py reads the page too: without it the suite fails whatever the mutant, and every mutant looks caught
     open(os.path.join(tmp, "dedupearr.py"), "w").write(src.replace(old, new, 1))
-    suites = [os.path.join(tmp, "tests", "verdicts.py")] + ([os.path.join(tmp, "tests", "clients.py")] if any(w in name for w in ("seeding", "import", "usenet", "client")) else []) + ([os.path.join(tmp, "tests", "fixes.py")] if "holding" in name or "Put back" in name or "remove fix" in name or "relink" in name else []) + ([os.path.join(tmp, "tests", "digest.py")] if "morning message" in name else []) + ([os.path.join(tmp, "tests", "auditarr_link.py")] if "Auditarr" in name else []) + ([os.path.join(tmp, "tests", "settings.py")] if name.startswith(("settings", "shared-mount")) else []) + ([os.path.join(tmp, "tests", "plex.py")] if name.startswith("Plex") else []) + ([os.path.join(tmp, "tests", "plain_language.py")] if name.startswith("title match") else [])
+    suites = [os.path.join(tmp, "tests", "verdicts.py")] + ([os.path.join(tmp, "tests", "clients.py")] if any(w in name for w in ("seeding", "import", "usenet", "client")) else []) + ([os.path.join(tmp, "tests", "fixes.py")] if "holding" in name or "Put back" in name or "remove fix" in name or "relink" in name else []) + ([os.path.join(tmp, "tests", "digest.py")] if "morning message" in name else []) + ([os.path.join(tmp, "tests", "auditarr_link.py")] if "Auditarr" in name else []) + ([os.path.join(tmp, "tests", "settings.py")] if name.startswith(("settings", "shared-mount")) else []) + ([os.path.join(tmp, "tests", "plex.py")] if name.startswith("Plex") else []) + ([os.path.join(tmp, "tests", "auth.py")] if name.startswith("write gate") else []) + ([os.path.join(tmp, "tests", "plain_language.py")] if name.startswith("title match") else [])
     caught = any(subprocess.run([sys.executable, t], capture_output=True, text=True, timeout=600).returncode != 0 for t in suites)
     p = subprocess.run([sys.executable, suites[-1]], capture_output=True, text=True, timeout=600) if not caught else subprocess.CompletedProcess([], 1, "", "")
     print(f"{'PASS' if caught else 'FAIL'} mutant '{name}': {'caught by the suite' if caught else 'SURVIVED - the suite did not notice'}  ({[l for l in p.stdout.splitlines() if l.startswith('FAIL')][:2]})")

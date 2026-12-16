@@ -9,8 +9,11 @@ const LIVE = /^https?:\/\//.test(dataDir || ""); const WRITES = !LIVE || process
 const html = LIVE ? "" : fs.readFileSync(uiPath, "utf8");
 const fixtures = {}; if (!LIVE) for (const n of ["state", "about", "settings", "setup"]) if (fs.existsSync(path.join(dataDir, n + ".json"))) fixtures[n] = fs.readFileSync(path.join(dataDir, n + ".json"), "utf8");
 const ignored = new Set();   // the fake server remembers Ignore, like the real one
+const refused = [];   // changes the fake server refused the way the real one does (2026-12-16): not JSON, or from a page at another address
 const server = http.createServer((req, res) => {
   const u = req.url.split("?")[0]; res.setHeader("Content-Type", "application/json");
+  const foreign = !!req.headers.origin && req.headers.origin !== `http://${req.headers.host}`;
+  if (req.method === "POST" && (foreign || !/^application\/json\b/i.test(req.headers["content-type"] || ""))) { refused.push(u); res.statusCode = foreign ? 403 : 415; return res.end(JSON.stringify({ error: "a change must be JSON from the page itself" })); }
   if (req.method === "POST" && u === "/api/fix") return res.end(JSON.stringify({ ok: true, dry_run: true, kind: "remove", steps: ["Move the file into the holding bin (nothing is deleted).", "Keep it for 14 days, then delete it, unless you press Undo."], frees: 1, frees_h: "4.2 MB", note: "Dry run: nothing was changed." }));
   if (req.method === "POST") {
     let raw = ""; req.on("data", c => { raw += c; });
@@ -118,6 +121,7 @@ const rawCode = /\b[A-Z]{3,}_[A-Z_]{3,}\b/;
     check(`${label}: no JavaScript errors`, jsErrors.length === 0, jsErrors.join(" | "));
     await page.close();
   }
+  if (!LIVE) check("the server took every change the page sent (each was JSON from the page's own address)", refused.length === 0, refused.join(", "));
   await browser.close(); if (!LIVE) server.close();
   for (const [ok, name, info] of results) console.log((ok ? "PASS " : "FAIL ") + name + (ok ? "" : "  [" + info + "]"));
   const bad = results.filter(r => !r[0]).length; console.log(`\n${bad} failure(s) of ${results.length}`); process.exit(bad ? 1 : 0);

@@ -1,7 +1,7 @@
 """Sign-in: off without AUTH_USER/AUTH_PASSWORD; with them the page asks, except the container itself, TRUST_PROXY_AUTH's header,
 and (LOCAL_NO_LOGIN=1) a browser on your own network talking to the port directly. Through any reverse proxy it always asks.
 Run: python tests/auth.py   Exit 1 on failure."""
-import os, sys, json, tempfile, socket, urllib.request, urllib.error, urllib.parse, atexit, shutil
+import os, sys, json, time, tempfile, socket, urllib.request, urllib.error, urllib.parse, atexit, shutil
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT)
 TMP = tempfile.mkdtemp(prefix="dedupearr-auth-"); os.makedirs(os.path.join(TMP, "data"))
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the fake disk goes when the test ends, pass or fail (#36)
@@ -35,7 +35,34 @@ for h in ("X-Forwarded-For", "X-Real-IP", "CF-Connecting-IP", "Forwarded", "X-Fo
     check(f"LOCAL_NO_LOGIN=1: through a proxy ({h}) from a private address is still asked", auth(Fake("172.25.0.9", {h: "203.0.113.4"})) is None)
 check("LOCAL_NO_LOGIN=1: a garbage address is not local", auth(Fake("not-an-ip")) is None)
 check("the right password passes, a wrong one or a wrong user does not", d.check_password("owner", "correct horse battery") and not d.check_password("owner", "nope") and not d.check_password("eve", "correct horse battery"))
+# 2026-12-16: a reverse proxy on the same machine that adds none of the proxy headers came in from 127.0.0.1 and counted as the container
+# itself, past the sign-in. It still passes on what the browser said: the domain (Host) and the page it came from (Origin, Referer)
+check("LOCAL_NO_LOGIN=1: loopback asking for a domain (a proxy on the same machine) is not your own network", auth(Fake("127.0.0.1", {"Host": "dedupearr.example.com"})) is None)
 d.LOCAL_NO_LOGIN_ENV = ""
+for hd, why in (({"Host": "dedupearr.example.com"}, "the domain in Host"), ({"Host": "127.0.0.1:3092", "Origin": "https://dedupearr.example.com"}, "a page at the domain (Origin)"),
+                ({"Host": "127.0.0.1:3092", "Referer": "https://dedupearr.example.com/"}, "a page at the domain (Referer)"), ({"Host": "127.0.0.1:3092", "Origin": "null"}, "an Origin of null"),
+                ({"X-Forwarded-For": ""}, "an empty proxy header"), ({"X-Forwarded-Port": "443"}, "X-Forwarded-Port"), ({"CDN-Loop": "cloudflare"}, "CDN-Loop")):
+    check(f"sign-in on: loopback through a proxy on the same machine is asked ({why})", auth(Fake("127.0.0.1", hd)) is None)
+check("sign-in on: the container asking for 127.0.0.1, localhost or [::1] still gets in", auth(Fake("127.0.0.1", {"Host": "127.0.0.1:3092", "Referer": "http://127.0.0.1:3092/"})) == "local"
+      and auth(Fake("127.0.0.1", {"Host": "localhost:3092", "Origin": "http://localhost:3092"})) == "local" and auth(Fake("::1", {"Host": "[::1]:3092"})) == "local" and auth(Fake("::ffff:127.0.0.1", {"Host": "127.0.0.1"})) == "local")
+check("loopback through such a proxy is not your own network either (settings, fixes, the first password)", not d.direct_local("127.0.0.1", {"Host": "dedupearr.example.com"}) and d.direct_local("127.0.0.1", {"Host": "127.0.0.1:3092"}) and d.direct_local("192.168.1.20", {"Host": "nas.lan:3092"}))
+# 2026-12-16: a change had to be neither JSON nor from Dedupearr's own page; a text/plain POST from another site emptied the holding bin
+fr = d.foreign_request; J = {"Content-Type": "application/json"}
+check("a change that is not JSON is refused (text/plain, a form, no type at all)", all((fr(h_) or [0])[0] == 415 for h_ in ({"Content-Type": "text/plain"}, {"Content-Type": "application/x-www-form-urlencoded"}, {"Content-Type": "multipart/form-data; boundary=x"}, {})))
+check("JSON passes, with a charset too, when no page is named (a script, a health check)", fr(J) is None and fr({"Content-Type": "Application/JSON; charset=utf-8"}) is None)
+check("JSON from a page at the address the request came in on passes", fr({**J, "Host": "192.168.1.5:3092", "Origin": "http://192.168.1.5:3092"}) is None and fr({**J, "Host": "[fd00::12]:3092", "Referer": "http://[fd00::12]:3092/#files"}) is None
+      and fr({**J, "Host": "dedupearr.example.com", "Origin": "https://dedupearr.example.com"}) is None and fr({**J, "Host": "dedupearr.example.com:443", "Origin": "https://dedupearr.example.com"}) is None)
+for hd, why in (({"Host": "192.168.1.5:3092", "Origin": "https://evil.example"}, "another site"), ({"Host": "192.168.1.5:3092", "Origin": "http://192.168.1.5:8080"}, "another port of the same machine"),
+                ({"Host": "192.168.1.5:3092", "Origin": "null"}, "Origin null"), ({"Host": "192.168.1.5:3092", "Referer": "https://evil.example/page"}, "a Referer of another site"),
+                ({"Host": "192.168.1.5:3092", "Origin": "ftp://192.168.1.5:3092"}, "not a web address"), ({"Host": "192.168.1.5:3092", "Sec-Fetch-Site": "cross-site"}, "the browser says cross-site"),
+                ({"Host": "dedupearr.example.com", "Origin": "https://other.example.com", "Sec-Fetch-Site": "same-site"}, "another site of the same domain")):
+    check(f"JSON from a page elsewhere is refused in words ({why})", (fr({**J, **hd}) or [0])[0] == 403 and (fr({**J, **hd}) or ["", ""])[1].endswith("."), fr({**J, **hd}))
+r_ = fr({**J, "Host": "127.0.0.1:3092", "Origin": "https://dedupearr.example.com"})
+check("behind a proxy that rewrites Host the answer names the page's address and says what to set", r_ and "https://dedupearr.example.com" in r_[1] and "PUBLIC_URL" in r_[1], r_)
+check("the address a proxy says it was asked for counts (X-Forwarded-Host, Forwarded: host=)", fr({**J, "Host": "127.0.0.1:3092", "X-Forwarded-Host": "dedupearr.example.com", "Origin": "https://dedupearr.example.com"}) is None
+      and fr({**J, "Host": "127.0.0.1:3092", "Forwarded": 'for=203.0.113.4;host="dedupearr.example.com";proto=https', "Origin": "https://dedupearr.example.com"}) is None)
+d.PUBLIC_URL = "https://dedupearr.example.com"; check("PUBLIC_URL counts as Dedupearr's own address", fr({**J, "Host": "127.0.0.1:3092", "Origin": "https://dedupearr.example.com"}) is None and (fr({**J, "Host": "127.0.0.1:3092", "Origin": "https://evil.example"}) or [0])[0] == 403); d.PUBLIC_URL = ""
+check("the sign-in form and Sign out need no JSON, but still a page at Dedupearr's own address", fr({"Content-Type": "application/x-www-form-urlencoded", "Host": "h:3092", "Origin": "http://h:3092"}, need_json=False) is None and (fr({"Host": "h:3092", "Origin": "https://evil.example"}, need_json=False) or [0])[0] == 403)
 
 # ---- over HTTP, as a browser behind a proxy (the header makes 127.0.0.1 count as the outside)
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close(); srv = d.serve(port, block=False); base = f"http://127.0.0.1:{port}"
@@ -97,6 +124,70 @@ check("AUTH_USER/AUTH_PASSWORD on the container replace the page password (the w
 st, h, j = lan("/api/setpassword", {"password": "x" * 9, "current": "env password 9"}, {"Cookie": "dedupearr_s=" + d.session_cookie()}); check("the page cannot change a container-set password", st == 409, (st, j))
 d.AUTH_USER, d.AUTH_PASSWORD = "", ""
 st, h, j = lan("/api/setpassword", {"off": True, "current": "another pass 2"}, {"Cookie": "dedupearr_s=" + d.session_cookie()}); check("Turn sign-in off (with the current password) opens the page again", st == 200 and d.account() is None, (st, j))
+# ---- 2026-12-16, over HTTP: without an account fixes, 'Move all', 'Delete all now' and Put back were open through a proxy (the settings were
+# not), and a page on another site could empty the holding bin through a browser at home with a text/plain POST of {"sure": true}
+def send(p, body=None, headers=None, raw=None, method="POST"):   # exactly what is given, nothing added (urllib itself adds Host, and a form type to a body without one)
+    data = raw if raw is not None else json.dumps(body).encode() if body is not None else None
+    try: r = op.open(urllib.request.Request(base + p, data=data, headers=headers or {}, method=method), timeout=10); st_, h_, b_ = r.status, dict(r.headers), r.read()
+    except urllib.error.HTTPError as e: st_, h_, b_ = e.code, dict(e.headers), e.read()
+    try: return st_, h_, json.loads(b_)
+    except ValueError: return st_, h_, b_.decode("utf-8", "replace")
+def plant(name):   # a file waiting in the holding bin, the way a fix leaves it -> (its id, where it waits, its old place)
+    orig = os.path.join(TMP, "data", "torrents", name); dest = d.hold_target(orig, time.time()); os.makedirs(os.path.dirname(dest), exist_ok=True); open(dest, "wb").write(b"x" * 1000); st_ = os.lstat(dest); c = d.db()
+    try: hid = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why) VALUES(?,?,?,?,?,?,?,?)", (orig, dest, st_.st_size, st_.st_dev, st_.st_ino, time.time(), "bin", "ORPHAN: planted by the test")).lastrowid; c.commit()
+    finally: c.close()
+    return hid, dest, orig
+PAGE = {**J, "Origin": base}   # what the page itself sends: JSON, from the address the request comes in on
+lnl0 = d.local_no_login()   # ticked earlier from the page
+hid, dest, orig = plant("Planted.Show.S01E01.mkv")
+st, h, j = send("/api/purge", raw=b'{"sure":true}', headers={"Content-Type": "text/plain", "Origin": "https://evil.example"})
+check("no account: a text/plain POST of sure=true from another site to Delete all now is refused, and the file stays in the holding bin", st == 415 and os.path.exists(dest) and "own page" in j["error"], (st, j))
+st, h, j = send("/api/purge", raw=b'{"sure":true}', headers={"Content-Type": "text/plain"}); check("text/plain is refused without an Origin too", st == 415 and os.path.exists(dest), (st, j))
+st, h, j = send("/api/purge", raw=b"sure=true"); check("a plain form post (what a page elsewhere can send) is refused", st == 415 and os.path.exists(dest), (st, j))
+for hd, why in (({"Origin": "https://evil.example"}, "another site"), ({"Origin": "http://127.0.0.1:1"}, "another port of this machine"), ({"Origin": "null"}, "Origin null"),
+                ({"Referer": "https://evil.example/page"}, "a Referer of another site"), ({"Sec-Fetch-Site": "cross-site"}, "the browser says cross-site")):
+    st, h, j = send("/api/purge", {"sure": True}, {**J, **hd}); check(f"no account: JSON to Delete all now from a page elsewhere is refused in words ({why})", st == 403 and os.path.exists(dest) and j["error"].endswith("."), (st, j))
+for p_, body_, what in (("/api/purge", {"sure": True}, "holding bin can only be emptied"), ("/api/fix", {"path": orig}, "Fixes can only be run"), ("/api/fix_all", {"paths": [orig]}, "Fixes can only be run"),
+                        ("/api/restore", {"id": hid}, "put back"), ("/api/ignore", {"path": orig}, "hidden"), ("/api/scan", {}, "scan"), ("/api/local_login", {"on": True}, "setting")):
+    st, h, j = send(p_, body_, {**J, "X-Forwarded-For": "203.0.113.4"})
+    check(f"no account: {p_} through a reverse proxy is refused like the settings, in words", st == 403 and "own network" in j["error"] and "Protect the page" in j["error"] and what in j["error"], (st, j))
+    st, h, j = send(p_, body_, {**J, "Host": "dedupearr.example.com", "Origin": "https://dedupearr.example.com"})
+    check(f"no account: {p_} through a proxy on the same machine that adds no header (127.0.0.1, the domain in Host) is refused too", st == 403 and "own network" in j["error"], (st, j))
+st, h, j = send("/api/settings", {"set": {"RECYCLE_DAYS": "7"}}, {**J, "Host": "dedupearr.example.com"}); check("... and so are the settings", st == 403 and d.RECYCLE_DAYS == 30, (st, j))
+check("nothing above moved, deleted, hid or switched anything", os.path.exists(dest) and not os.path.exists(orig) and d.local_no_login() == lnl0 and not d.SCANNING["on"])
+c_ = d.db(); check("... and nothing was hidden", not c_.execute("SELECT 1 FROM ignored").fetchone()); c_.close()
+st, h, j = send("/api/restore", {"id": hid}, PAGE); check("no account: Put back from the page at home works", st == 200 and os.path.exists(orig) and not os.path.exists(dest), (st, j))
+hid2, dest2, _ = plant("Planted.Show.S01E02.mkv")
+st, h, j = send("/api/purge", {"sure": True}, PAGE); check("no account: Delete all now from the page at home works (JSON, from the address it came in on)", st == 200 and j.get("done") == 1 and not os.path.exists(dest2), (st, j))
+st, h, j = send("/api/fix", {"path": "/nowhere.mkv"}, PAGE); check("no account: a fix from the page at home gets past the gate (and is answered about the file)", st == 404 and "not in the last scan" in j["error"], (st, j))
+st, h, j = send("/api/fix_all", {"paths": ["/nowhere.mkv"]}, PAGE); check("no account: 'Move all' from the page at home gets past the gate (and is answered about the fix mode)", st == 403 and "switched on" in j["error"], (st, j))
+st, h, j = send("/api/purge", {"sure": True}, {"Content-Type": "application/json; charset=utf-8"}); check("a script at home that sends JSON and names no page still works", st == 200 and "already empty" in j["note"], (st, j))
+st, h, j = send("/api/ignore", raw=b'["/x"]', headers=J); check("a JSON list instead of an object is refused in words, not a crash", st == 400 and "could not read" in j["error"], (st, j))
+st, h, j = send("/api/ignore", raw=b'{"path": ', headers=J); check("broken JSON is refused in words", st == 400 and "could not read" in j["error"], (st, j))
+st, h, j = send("/api/ignore", raw=b"{}", headers={**J, "Content-Length": str(64 * 1024 * 1024)}); check("a body larger than anything the page sends is refused without waiting for it", st == 400, (st, j))
+# with sign-in on: signed in through a domain, TRUST_PROXY_AUTH, the sign-in form and Sign out
+d.AUTH_USER, d.AUTH_PASSWORD = "owner", "correct horse battery"; ck = "dedupearr_s=" + d.session_cookie(); DOM = {**J, "X-Forwarded-For": "203.0.113.4", "Origin": "https://dedupearr.example.com"}
+st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com"}); check("sign-in on: a change through the domain without the cookie is asked to sign in", st == 401, (st, j))
+st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com", "Cookie": ck}); check("sign-in on: signed in through the domain, a change goes through", st == 200, (st, j))
+st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck}); check("signed in, through a proxy that rewrites Host: refused, and the answer says what to set", st == 403 and "PUBLIC_URL" in j["error"] and "https://dedupearr.example.com" in j["error"], (st, j))
+st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck, "X-Forwarded-Host": "dedupearr.example.com"}); check("... unless the proxy says the address it was asked for", st == 200, (st, j))
+d.PUBLIC_URL = "https://dedupearr.example.com"; st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck}); d.PUBLIC_URL = ""; check("... or PUBLIC_URL names it", st == 200, (st, j))
+st, h, j = send("/api/state", None, {"Host": "dedupearr.example.com"}, method="GET"); check("sign-in on: through a proxy on the same machine that adds no header, the API asks for a sign-in", st == 401, (st, j))
+st, h, j = send("/api/state", None, {"Host": "127.0.0.1", "Referer": "https://dedupearr.example.com/"}, method="GET"); check("... also when that proxy rewrites Host (the page's address gives it away)", st == 401, (st, j))
+st, h, j = send("/api/state", None, None, method="GET"); check("sign-in on: the container itself still gets in", st == 200 and j["auth"]["via"] == "local", st)
+d.TRUST_PROXY_AUTH = True; st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com", "Remote-User": "alice"}); d.TRUST_PROXY_AUTH = False
+check("sign-in on, TRUST_PROXY_AUTH=1: the proxy's Remote-User may change things, as it may change the settings", st == 200, (st, j))
+d.AUTH_USER, d.AUTH_PASSWORD = "", ""; d.TRUST_PROXY_AUTH = True
+st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com", "Remote-User": "alice"}); st2, h2, j2 = send("/api/settings", {"set": {"RECYCLE_DAYS": "7"}}, {**DOM, "Host": "dedupearr.example.com", "Remote-User": "alice"})
+d.TRUST_PROXY_AUTH = False; check("no account, TRUST_PROXY_AUTH=1: through the domain the holding bin is refused exactly like the settings", st == st2 == 403 and "own network" in j["error"] and "own network" in j2["error"], (st, st2))
+d.AUTH_USER, d.AUTH_PASSWORD = "owner", "correct horse battery"
+form = urllib.parse.urlencode({"user": "owner", "password": "correct horse battery"}).encode()
+st, h, b = send("/login", raw=form, headers={"Origin": "https://evil.example"}); check("the sign-in form posted from another site is refused, the reason is on the page and no cookie is set", st == 403 and "https://evil.example" in b and "refused" in b and 'name="password"' in b and "Set-Cookie" not in h, st)
+st, h, b = send("/login", raw=form, headers={"Origin": base}); check("the sign-in form posted from the sign-in page still signs in", st == 303 and h.get("Set-Cookie", "").startswith("dedupearr_s="), st)
+st, h, b = send("/logout", None, {"Cookie": ck, "Referer": "https://evil.example/", "Sec-Fetch-Site": "cross-site"}, method="GET")
+check("a link on another site cannot sign you out (back to the page, the cookie stays)", st == 303 and h.get("Location") == "./" and "Set-Cookie" not in h, (st, h.get("Location")))
+st, h, b = send("/logout", None, {"Cookie": ck, "Referer": base + "/", "Sec-Fetch-Site": "same-origin"}, method="GET"); check("Sign out on the page itself still signs out", st == 303 and "Max-Age=0" in h.get("Set-Cookie", ""), (st, h.get("Location")))
+d.AUTH_USER, d.AUTH_PASSWORD = "", ""
 ui = open(os.path.join(ROOT, "ui.html")).read(); check("the page has its icon in the tab", 'rel="icon" type="image/png" href="data:image/png;base64,' in ui)
 # CodeQL #11/#12 (2026-11-12): the container-settings password was compared through a plain SHA-256; it is now slow-hashed like a page-set one
 import hashlib as _hl  # noqa: E402

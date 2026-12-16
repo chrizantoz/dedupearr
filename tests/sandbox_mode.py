@@ -25,5 +25,13 @@ check("a visitor gets SANDBOX_RATE writes a minute, then 429 with a plain messag
 st2, j2 = post("/api/ignore", {"path": "/x"}, ip="203.0.113.9"); check("the 429 says what to do", st2 == 429 and "slow down" in j2["error"], j2)
 check("another visitor is not affected", post("/api/ignore", {"path": "/x"}, ip="203.0.113.10")[0] == 200)
 check("reads are never limited", all(urllib.request.urlopen(base + "/api/state", timeout=10).status == 200 for _ in range(10)))
+# 2026-12-16: without a sign-in only your own network may change things; the demo has no sign-in and every button still works for its visitors
+got = {p: post(p, b, ip="203.0.113.30") for p, b in (("/api/fix", {"path": "/nowhere.mkv"}), ("/api/purge", {"sure": True}), ("/api/restore", {"id": 999}))}
+check("a demo visitor through the proxy reaches the fixes, Delete all now and Put back (answered about the file, not refused)", got["/api/fix"][0] == 404 and got["/api/purge"][0] == 200 and got["/api/restore"][0] == 404 and not any("own network" in str(v[1]) for v in got.values()), got)
+check("the demo's settings stay fixed", post("/api/settings", {"set": {"RECYCLE_DAYS": "7"}}, ip="203.0.113.31")[0] == 403)
+req = urllib.request.Request(base + "/api/purge", data=b'{"sure":true}', headers={"Content-Type": "text/plain", "Origin": "https://evil.example", "X-Forwarded-For": "203.0.113.32"}, method="POST")
+try: st3 = urllib.request.urlopen(req, timeout=10).status
+except urllib.error.HTTPError as e: st3 = e.code
+check("the demo too refuses a change that is not JSON from its own page", st3 == 415, st3)
 check("the page still says read-only (the demo changes nothing either)", state["read_only"] is True)
 srv.shutdown(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

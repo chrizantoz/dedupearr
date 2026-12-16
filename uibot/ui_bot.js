@@ -14,7 +14,7 @@ const dom = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true
     const u = String(url); const body = (o, status = 200) => ({ ok: status < 400, status, json: async () => JSON.parse(JSON.stringify(o)), text: async () => JSON.stringify(o) });
     if (EDGE === "down") return body({ error: "gateway" }, 503);
     if (opts && opts.method === "POST") {
-      posts.push({ url: u, body: opts.body || "" });
+      posts.push({ url: u, body: opts.body || "", type: String((opts.headers || {})["Content-Type"] || "") });
       if (u.includes("api/scan")) return body({ ok: true, note: "scan started; the page updates itself" });
       if (u.includes("api/fix")) return body({ ok: true, dry_run: true, kind: "remove", steps: ["Ask Deluge to remove the torrent without deleting its files.", "Move the file into the holding bin (nothing is deleted).", "Keep it for 14 days, then delete it, unless you press Undo."], frees: 1, frees_h: "4.2 MB", note: "Dry run: nothing was changed." });
       if (u.includes("api/purge")) { const h = (data.state.holding || {}).items || []; const n = h.length; h.length = 0; if (data.state.holding) { data.state.holding.bytes = 0; data.state.holding.bytes_h = "0 B"; } return body({ ok: true, done: n, left: 0, note: `Deleted ${n} files from the holding bin for good.` }); }
@@ -251,5 +251,6 @@ process.on("unhandledRejection", e => errors.push("unhandled: " + String(e && e.
   // press everything else once
   for (const b of $$("button")) { try { b.click(); } catch (e) { errors.push("click " + (b.id || b.className) + ": " + e); } await sleep(5); }
   await sleep(100);
+  check("every change the page sends says it is JSON (the server refuses anything else, 2026-12-16)", posts.length > 0 && posts.every(p => p.type === "application/json"), posts.filter(p => p.type !== "application/json").map(p => p.url + " as " + (p.type || "no type")).join(", "));
   check("no JavaScript errors during the session", errors.length === 0, errors.join(" | ")); finish();
 })();
