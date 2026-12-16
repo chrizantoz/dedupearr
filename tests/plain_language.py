@@ -25,6 +25,24 @@ check("usenet job SABnzbd failed: names SABnzbd, says usenet does not seed, neve
 for cl in ("rTorrent", "Transmission"):
     s = d.no_remove_sentence({"client": cl})
     check(f"{cl} cannot be told to remove: the sentence says so, says what to do there and what happens next", f"remove the torrent in {cl}".lower() in s.lower() and "keep its files" in s and "next scan" in s and s.endswith(".") and not CODE.search(s), s)
+# 2026-12-16: a download nobody can call free (a client not heard from, its folders not seen here, a client that cannot be read) and one file that
+# several torrents share say so in words, on the row and in the refused fix
+WHY = [d.unknown_for("/x", {"unknown": [("Deluge could not be read in the last scan", "Deluge was not read")]}), d.unknown_for("/x", {"unknown": [("Radarr also uses Flood, which Dedupearr cannot read yet (switch it off in Radarr if you no longer use it)", "Flood cannot be read")]}),
+       d.unknown_for("/x/a.mkv", {"unseen_files": {"a.mkv": "Deluge"}})]
+DEL = {"client": "Deluge", "name": "x", "state": "seeding", "ratio": 0.02, "seeding_days": 2, "finished": True, "id": "a", "private": True}; DEL2 = dict(DEL, id="b", ratio=2.5, seeding_days=30, private=False)
+for code in sorted(set(d.FIXABLE) | {"DOWNLOAD_UNMATCHED"}):
+    for k, why in enumerate(WHY):
+        for ci in (None, DEL):
+            v = {"code": code, "path": "/data/torrents/tv/Show.S01E01.mkv", "size": 4_200_000_000, "twin": "/data/media/tv/Show/Show - S01E01.mkv", "kind": "recycle" if code == "BIN_OLD" else "download", "client": ci, "unknown": {"why": "; ".join(w for w, _ in why), "short": why[0][1]}}
+            s_ = d.sentence(v); kind, steps, _ = d.plan_fix(v)
+            ok = (not CODE.search(s_) and s_.endswith(".") and "/data/" not in s_ and ".mkv" not in s_ and (code in ("BIN_OLD", "ORPHAN") or "not known" in s_)
+                  and (code in ("BIN_OLD", "DOWNLOAD_UNMATCHED") or (kind is None and "not known" in steps[0] and steps[0].endswith(".") and not CODE.search(steps[0]))))
+            check(f"{code}, not known ({why[0][1]}, {'held' if ci else 'no holder'}): the row and the refused fix say why in words", ok, (s_, kind, steps))
+for code in ("DUPLICATE_HEADER", "LEFTOVER", "DOWNLOAD_OTHER_RELEASE"):
+    v = {"code": code, "path": "/data/torrents/tv/Show.S01E01.mkv", "size": 1_000_000, "twin": None, "kind": "download", "client": DEL, "holders": [DEL, DEL2], "removable": False}; s_ = d.sentence(v); kind, steps, _ = d.plan_fix(v)
+    check(f"{code}, shared by two torrents: the row says another torrent shares the file, the refused fix says why", "1 other torrent shares this file" in s_ and s_.endswith(".") and not CODE.search(s_) and kind is None and steps[0].endswith("."), (s_, steps))
+    v = dict(v, client=DEL2, holders=[DEL2, dict(DEL2, id="c")], removable=True); s_ = d.sentence(v); kind, steps, _ = d.plan_fix(v)
+    check(f"{code}, shared by two torrents both past the rule: can go by the rule, but the fix says to remove both in the client first", "past your rule too" in s_ and kind is None and "2 torrents share this file" in steps[0] and "keep their files" in steps[0] and steps[0].endswith(".") and not CODE.search(steps[0]), (s_, steps))
 # P2.5: the two Plex sentences, word for word
 check("Outside Plex's folders: says what it is, what would change it, and that nothing is wasted",
       d.sentence({"code": "NOT_IN_PLEX_FOLDER", "size": 1, "twin": None}) == "In your library, but in a folder no Plex library looks in, so Plex never shows it. Add this folder to a Plex library, or move the file into a folder Plex already has, and it appears. No space is wasted; press Ignore if this folder is meant to stay out of Plex.", d.sentence({"code": "NOT_IN_PLEX_FOLDER", "size": 1, "twin": None}))
@@ -68,4 +86,20 @@ check("classify: recycle wins over library", d.classify("/data/media/.trash/tv/x
 check("classify: downloads", d.classify("/data/torrents/movies/x.mkv") == "download" and d.classify("/mnt/user/downloads/complete/x.mkv") == "download")
 check("classify: library", d.classify("/data/media/movies/x.mkv") == "library" and d.classify("/data/tv/Show/x.mkv") == "library")
 check("classify: unknown", d.classify("/data/stuff/x.mkv") == "other")
+# #49: a pair Dedupearr merged that came apart again: the row and the plan say it in plain words
+import json  # noqa: E402
+vsp = {"code": "DUPLICATE_COPY", "path": "/data/torrents/tv/Show.S01E01.mkv", "size": 4_200_000_000, "twin": "/data/media/tv/Show/Show - S01E01.mkv", "kind": "download", "split": json.dumps({"at": time.time(), "ino": 12345})}
+s_ = d.sentence(vsp); steps = d.plan_fix(vsp)[1]
+check("a merge that came apart again: the row says when, what happened and that merging again won't stick, without codes, paths or inode numbers",
+      "Merged on " in s_ and "came apart again" in s_ and "won't stick" in s_ and s_.endswith(".") and not CODE.search(s_) and "/data/" not in s_ and "12345" not in s_, s_)
+check("... and the plan says it before the steps, as a full sentence", "came apart again" in steps[0] and steps[0].endswith(".") and not CODE.search(steps[0]) and len(steps) > 1, steps)
+check("... a missing date still reads as words", "an earlier day" in d.split_sentence({}) and "an earlier day" in d.split_sentence(None))
+# #50: a seeding clock that looks reset is said once on every row the torrent holds, in plain words
+ck = {"client": "Deluge", "id": "a", "ratio": 0.1, "seeding_days": 1.0, "finished": True, "private": True, "clock": {"since_days": 45.2, "seeding_days": 1.0, "from": "finished"}}
+for code in ("SEEDING_ONLY", "DUPLICATE_HEADER", "LEFTOVER", "LINKED_SEED"):
+    s_ = d.sentence({"code": code, "path": "/data/torrents/tv/Show.S01E01.mkv", "size": 4_200_000_000, "twin": "/data/media/tv/Show/Show - S01E01.mkv", "kind": "download", "client": json.dumps(ck), "clients_known": True})
+    check(f"{code}, a seeding clock that looks reset: said once, with the client, the days and what it means, as full sentences without codes",
+          s_.count("seeding clock looks reset") == 1 and "Deluge's seeding clock looks reset: the torrent finished 45 days ago, but Deluge reports 1 day of seeding." in s_ and s_.endswith(".") and not CODE.search(s_), s_[-300:])
+s_ = d.clock_sentence([dict(ck, clock={"since_days": 30, "seeding_days": 0.2, "from": "added"}), dict(ck, id="b")])
+check("... a clock known only from the add date says 'was added', and two torrents with a reset clock say so", "the torrent was added 30 days ago" in s_ and "0 days of seeding" in s_ and "(and for 1 more torrent on this file)" in s_, s_)
 bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

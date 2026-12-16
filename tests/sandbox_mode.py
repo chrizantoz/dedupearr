@@ -7,6 +7,7 @@ atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the fake disk goes w
 os.environ.update(CONFIG_DIR=os.path.join(TMP, "config"), SCAN_ROOTS=DATA, MIN_SIZE_MB="1", SANDBOX="1", SANDBOX_RATE="5")
 import fake_disk  # noqa: E402
 import dedupearr as d  # noqa: E402
+fake_disk.planted_times(d)   # #48: files planted with an old date arrived on that date
 results = []
 def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(info)[:200]}]"))
 fake_disk.build(DATA); s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()

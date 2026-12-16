@@ -64,7 +64,7 @@ python3 tests/fake_disk.py /tmp/dedupearr-fake
 CONFIG_DIR=/tmp/dedupearr-cfg SCAN_ROOTS=/tmp/dedupearr-fake MIN_SIZE_MB=1 python3 dedupearr.py --scan
 ```
 
-The fake disk holds one of every situation: a real hardlink, an identical second copy, a copy whose header was edited, an unmatched download, a lookalike, an old and a recent recycle-bin file, two names inside the library, and an unsorted folder.
+The fake disk holds one of every situation: a real hardlink, an identical second copy, a copy whose header was edited, an unmatched download, a lookalike, two recycle-bin files (one dated two months back, one two days back; both count as just arrived, because bin age counts from when a file got into the bin and these got there when the fake disk was built), two names inside the library, and an unsorted folder.
 
 ## How it works in three steps
 
@@ -107,9 +107,10 @@ Out of the box the page is open to whoever can reach the port, which at home mea
 ## 🛡️ Is it safe? (yes: nothing is deleted outright)
 
 - **A dry run until you say otherwise.** Out of the box every **Preview fix** shows the exact steps and nothing is moved, linked or deleted. Mount your media read-only (`:ro`) and that is guaranteed by the system, not only by the code.
-- **With fixes on, a file moves before it goes.** Every fix moves the file to a holding bin first. **Put back** undoes it for 14 days; only then is it deleted.
+- **With fixes on, a file moves before it goes.** Every fix moves the file to a holding bin first. **Put back** undoes it for 14 days; only then is it deleted. The move is written down before it happens, so a restart or a busy database half way never leaves a file in the bin that Put back does not know, and a relink never leaves the download's name missing, not even for a moment.
 - **Verdicts need evidence.** A hardlink is a shared inode across the library and the download folder. "Stored twice" needs identical content, confirmed by checksum, and a relink compares every byte again right before the change. "Looks alike" is a same-size file whose content differs, and it is never called waste.
-- **Your seeding rule decides.** A torrent is removed only once it is past your ratio and days, and the client is asked again right before the change. A verdict that is unsure gets no button.
+- **Your seeding rule decides.** A torrent is removed only once it is past your ratio and days, and every client is asked again right before any move, not only the one on the row. A verdict that is unsure gets no button. The days are the client's own count; when that count is far below the time since the torrent finished (a client stopped without saving loses it), the row and About say the seeding clock looks reset, and the rule still goes by the client's number.
+- **No answer is not "free".** While a download client did not answer the last scan, answers under paths Dedupearr cannot see, or an arr uses a client Dedupearr cannot read, no file in the download folders is called free: the row says *Not known yet* and why. A file two torrents share (cross-seeding) waits for both.
 - **It never fights Auditarr.** While one app changes a file the other leaves it alone, and Auditarr's trash is never touched.
 
 ## ⚙️ Settings
@@ -123,7 +124,7 @@ Everything below can be set on the container. Most of it can also be set on the 
 | `LIBRARY_HINTS` | `media,library,movies,tv,shows,series,anime,…` | Folder names that mean "library" |
 | `DOWNLOAD_HINTS` | `torrents,downloads,complete,incomplete,usenet,…` | Folder names that mean "downloads" |
 | `RECYCLE_HINTS` | `.recycle,.trash,recycle,trash,#recycle,…` | Folder names that mean "recycle bin" |
-| `RECYCLE_DAYS` | `30` | Bin files older than this are waste |
+| `RECYCLE_DAYS` | `30` | Bin files that have sat in the bin longer than this are waste. Counted from when the file got into the bin (the later of its modified time and its change time), not from the file's own date, which a move keeps; anything that touches the file in the bin later, such as a permissions fix, starts the count again |
 | `MIN_SIZE_MB` | `50` | Smaller files are not judged |
 | `HASH_BUDGET_MB` | `20000` | Full checksums per scan; beyond it duplicates are called "very likely" from samples |
 | `SCAN_TIME` | `04:30` | Nightly scan time (container TZ) |
@@ -141,7 +142,7 @@ Everything below can be set on the container. Most of it can also be set on the 
 | `NTFY_URL`, `NTFY_TOKEN` or `NTFY_TOKEN_FILE`, `PUBLIC_URL`, `DIGEST` | empty, empty, empty, `on` | The morning message. `NTFY_URL` is the full address of an [ntfy](https://ntfy.sh) topic; with it set, one message goes to your phone after each nightly scan. The token is only for a topic that needs one. `PUBLIC_URL` is the page's address, so a tap on the message opens it; changes sent from a page at that address are taken too, which a reverse proxy that rewrites `Host` needs. `DIGEST=off` stops the message. With Auditarr next to it, leave `NTFY_URL` empty here and set Dedupearr's address in Auditarr's settings: both apps then arrive as one message. |
 | `LOCK_DIR`, `LOCK_STALE_H` | `<first root>/.fix-locks`, `6` | The lock shared with Auditarr: while one app changes a file, the other leaves it alone. Both apps must point at the same real folder (Auditarr's default is `.fix-locks` beside its trash folder); a marker older than this many hours is ignored |
 | `SEED_MIN_RATIO`, `SEED_MIN_DAYS`, `SEED_RULE` | `1.0`, `14`, `auto` | Your seeding rule: a torrent is "done" when the ratio **and** the days are reached (`both`, safe for private trackers) or when one of them is (`either`). `auto` uses `both` for private torrents and `either` for public ones, from the client's private flag (a client that does not say counts as private); then a leftover or second copy "can go now" |
-| `CLIENT_PATH_MAP` | empty | `clientpath=ourpath,…` when a client sees the files under another path than Dedupearr does |
+| `CLIENT_PATH_MAP` | empty | `clientpath=ourpath,…` when a client sees the files under another path than Dedupearr does. When a client answers but none of its folders is one Dedupearr sees, About says so and its downloads stay *not known* until this is set |
 | `AUTH_USER`, `AUTH_PASSWORD` | empty | Turn the sign-in on from the container (wins over the password set on the About tab) |
 | `LOCAL_NO_LOGIN` | empty | empty = the About tab decides; `1` = no sign-in for a browser on your own network talking to the port directly; through a domain it still asks |
 | `TRUST_PROXY_AUTH` | `0` | `1` = a reverse proxy's `Remote-User` header counts as signed in |

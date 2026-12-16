@@ -11,8 +11,12 @@ P.update(mock_clients.extra_files(DATA, fake_disk.blob)); world = mock_clients.w
 srv = mock_clients.start(world, port)
 os.environ.update(CONFIG_DIR=os.path.join(TMP, "config"), SCAN_ROOTS=DATA, MIN_SIZE_MB="1", HASH_BUDGET_MB="100", SEED_MIN_RATIO="1.0", SEED_MIN_DAYS="14", SEED_RULE="both", CLIENT_TIMEOUT="5", **mock_clients.env_for(M))
 import dedupearr as d  # noqa: E402
+fake_disk.planted_times(d)   # #48: files planted with an old date arrived on that date
 results = []
 def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(info)[:240]}]"))
+def _raises(f, *a):
+    try: f(*a); return False
+    except Exception: return True
 r = d.scan(now=now); c = d.db(); S = d.state(c); by = {i["path"]: i for i in S["items"]}
 code = lambda k: by.get(P[k], {}).get("code")
 check("paths() of an existing fake disk equals what build() returned (the demo relies on it)", {k: v for k, v in fake_disk.paths(DATA).items()} == {k: v for k, v in P.items() if k not in mock_clients.extra_files(DATA, lambda *a: a[0])}, "")
@@ -116,6 +120,86 @@ key = d.CLIENTS["SABnzbd"]["key"]; d.CLIENTS["SABnzbd"]["key"] = ""
 d.CLIENT_STATUS.clear(); d.scan(now=now + 50); d.CLIENTS["SABnzbd"]["key"] = key
 check("a client found in an arr that needs its key says the arr does not share keys and where to set it", not d.CLIENT_STATUS["SABnzbd"]["ok"] and "never share passwords or API keys" in d.CLIENT_STATUS["SABnzbd"]["note"], d.CLIENT_STATUS.get("SABnzbd"))
 world["downloadclients"] = saved_dc; d.CLIENT_STATUS.clear(); d.scan(now=now + 60)
+# ---- #43 (2026-12-16): no client saying anything about a file means "not known", never "nothing holds it". A reviewer saw a private torrent at
+# ratio 0.02 go to the holding bin because Deluge was down during the scan. Until every client answers, no file in the download folders is free or has a button
+def rescan(t): d.CLIENT_STATUS.clear(); d.scan(now=now + t); s_ = d.state(c); return s_, {i["path"]: i for i in s_["items"]}
+dl = lambda b: [i for i in b.values() if i["kind"] == "download"]  # noqa: E731
+url = d.CLIENTS["Deluge"]["url"]; d.CLIENTS["Deluge"]["url"] = "http://127.0.0.1:9/deluge"; S4, by4 = rescan(70); a4 = d.about(c); d.CLIENTS["Deluge"]["url"] = url
+h4 = by4[P["hdr_dl"]]
+check("Deluge down at scan time: its private torrent at ratio 0.02 is not called free, has no button, and the row says why in words",
+      h4["code"] == "DUPLICATE_HEADER" and not h4["removable"] and not h4["fixable"] and not h4["bulk"] and "is not known: Deluge could not be read in the last scan" in h4["plain"] and h4["wait"] == "Not known yet · Deluge was not read", (h4["plain"][-200:], h4["wait"]))
+check("... a file no client names is no Orphan while a client was not heard from, and nothing in the download folders can go, has a button or rides with 'Move all shown'",
+      by4[P["look_dl"]]["code"] != "ORPHAN" and not any(i["removable"] or i["fixable"] or i["bulk"] for i in dl(by4)), [(i["path"][-30:], i["code"]) for i in dl(by4) if i["removable"] or i["fixable"] or i["bulk"]])
+check("... that holds for the files of the clients that did answer (an NZBGet leftover), and 'can go right now' counts none of them",
+      by4[P["usenet"]]["code"] == "LEFTOVER" and not by4[P["usenet"]]["removable"] and all(i["kind"] != "download" for i in S4["items"] if i["removable"]), by4[P["usenet"]]["plain"][-160:])
+check("... About says no download is called free until a scan hears from every client, and names Deluge",
+      any(h["level"] == "warn" and "until a scan hears from every download client" in h["text"] and "Deluge could not be read" in h["text"] for h in a4["health"]), [h["text"][:90] for h in a4["health"]])
+check("... a recycle bin is not a download folder: an old recycle-bin file still has its button", any(i["code"] == "BIN_OLD" and i["fixable"] for i in S4["items"]), [i["code"] for i in S4["items"] if i["fixable"]])
+check("a holder is never assumed: seeding_done(None) is False, and a reader with no address raises instead of answering 'no torrents'",
+      d.seeding_done(None) is False and all(_raises(f, {"url": ""}) for f in (d.read_deluge, d.read_qbit, d.read_nzbget, d.read_rtorrent, d.read_transmission, d.read_sabnzbd)))
+fl = next(e for e in world["downloadclients"]["radarr"] if e["implementation"] == "Flood"); fl["enable"] = True; S5, by5 = rescan(80); fl["enable"] = False
+check("a client Radarr has switched on that Dedupearr cannot read (Flood) may hold any download: nothing is free, and the row names it",
+      by5[P["look_dl"]]["code"] != "ORPHAN" and not any(i["removable"] or i["fixable"] for i in dl(by5)) and "Radarr also uses Flood, which Dedupearr cannot read yet" in by5[P["dup_dl"]]["plain"], by5[P["dup_dl"]]["plain"][-200:])
+sk = d.ARRS["sonarr"]["url"]; d.ARRS["sonarr"]["url"] = "http://127.0.0.1:9"; S6, by6 = rescan(90); d.ARRS["sonarr"]["url"] = sk
+check("Sonarr not answering: the clients only Sonarr lists were not asked, so nothing is free, and the row says Sonarr did not say which clients it uses",
+      not any(i["removable"] or i["fixable"] for i in dl(by6)) and "Sonarr did not say which download clients it uses" in by6[P["hdr_dl"]]["plain"], by6[P["hdr_dl"]]["plain"][-200:])
+S7_, by7_ = rescan(95)
+check("every client answering again: the orphan and the seeded-out copy are free once more", by7_[P["look_dl"]]["code"] == "ORPHAN" and by7_[P["look_dl"]]["fixable"] and by7_[P["dup_dl"]]["removable"] and not by7_[P["dup_dl"]].get("unknown"), (by7_[P["look_dl"]]["code"], by7_[P["dup_dl"]].get("unknown")))
+# ---- #44 (2026-12-16): cross-seeding. Two torrents on one file are both kept; the file is free only when every one of them is past the rule
+T_sc = next(t for t in world["deluge"] if t["id"] == "scary"); T_sc0 = dict(T_sc); XS = dict(T_sc, id="xseed", name=T_sc["name"] + " (cross-seed)", ratio=0.1, seeding_time=86400, private=True)
+world["deluge"].insert(0, XS); S8, by8 = rescan(100); r8 = by8[P["other_dl"]]
+check("cross-seeding: Deluge's reader keeps both torrents on the one file, not one in place of the other", sorted(h["id"] for h in d.read_deluge()[P["other_dl"]]) == ["scary", "xseed"], d.read_deluge().get(P["other_dl"]))
+check("... the row names the torrent that keeps the file longest (the private one at ratio 0.1), is not free, and says another torrent shares the file",
+      r8["client"]["id"] == "xseed" and len(r8["holders"]) == 2 and not r8["removable"] and not r8["fixable"] and "1 other torrent shares this file (cross-seeding)" in r8["plain"] and "and 1 other torrent on the same file" in r8["client_text"], (r8["client"], r8["plain"][-200:]))
+XS.update(ratio=2.5, seeding_time=30 * 86400, private=False); T_sc.update(ratio=2.5, seeding_time=30 * 86400); S9, by9 = rescan(110); r9 = by9[P["other_dl"]]
+check("... with both past the rule it can go by the rule, but there is no button (one press removes one torrent): the row says to remove both in Deluge first",
+      r9["removable"] and not r9["fixable"] and not r9["bulk"] and r9["wait"] == "Shared by 2 torrents · remove them in Deluge first (keep the files)" and "past your rule too" in r9["plain"], (r9["wait"], r9["plain"][-160:]))
+world["deluge"].remove(XS); T_sc.clear(); T_sc.update(T_sc0)
+# ---- #45 (2026-12-16): a client whose paths are not folders Dedupearr sees (CLIENT_PATH_MAP missing or wrong) is not "fine", and its files are not orphans
+saved_sp = [(t, t["save_path"]) for t in world["deluge"]]
+for t in world["deluge"]: t["save_path"] = t["save_path"].replace(f"{DATA}/torrents", "/downloads")
+S10, by10 = rescan(120); a10 = d.about(c); st10 = dict(d.CLIENT_STATUS["Deluge"])
+check("Deluge answering under /downloads with no path map: About does not call it fine; it says none of its folders is seen here and names CLIENT_PATH_MAP",
+      not st10["ok"] and st10.get("answered") and "CLIENT_PATH_MAP" in st10["note"] and "/downloads" in st10["note"] and any(h["level"] == "warn" and h["text"].startswith("Deluge answered, but none of its folders") for h in a10["health"]) and not any(h["level"] == "ok" and h["text"].startswith("Deluge:") for h in a10["health"]), st10)
+check("... none of its torrents' files becomes an Orphan or gets a button, and the row says to set the client path map",
+      by10[P["soft"]]["code"] != "ORPHAN" and by10[P["look_dl"]]["code"] != "ORPHAN" and not any(i["removable"] or i["fixable"] or i["bulk"] for i in dl(by10)) and "client path map" in by10[P["hdr_dl"]]["plain"], by10[P["hdr_dl"]]["plain"][-220:])
+check("... the morning message names it as trouble", any("Deluge's folders" in t_ for t_ in d.digest(c)["trouble"]), d.digest(c)["trouble"])
+d.CLIENT_PATH_MAP = [("/downloads", f"{DATA}/torrents")]; S11, by11 = rescan(130); d.CLIENT_PATH_MAP = []
+check("... with the path map set, the same answer is matched again", d.CLIENT_STATUS["Deluge"]["ok"] and by11[P["soft"]]["code"] == "SEEDING_ONLY" and by11[P["look_dl"]]["code"] == "ORPHAN", (d.CLIENT_STATUS["Deluge"], by11[P["soft"]]["code"]))
+for t, sp in saved_sp: t["save_path"] = sp
+check("a client path counts as seen only inside the scanned folders: a folder that exists elsewhere (or the root) proves nothing, a pack folder gone from a download folder still counts",
+      d.path_check({f"{TMP}/x/a.mkv": [], "/a.mkv": [], "/downloads/": []}) == (0, [f"{TMP}/x/a.mkv", "/a.mkv", "/downloads/"]) and d.path_check({f"{DATA}/torrents/movies/Gone.Pack/a.mkv": []}) == (1, []), (d.path_check({f"{TMP}/x/a.mkv": [], "/a.mkv": []}), d.path_check({f"{DATA}/torrents/movies/Gone.Pack/a.mkv": []})))
+UN = {"id": "elsewhere", "name": "Elsewhere", "save_path": "/somewhere/else", "files": [os.path.basename(P["look_dl"])], "state": "Seeding", "ratio": 0.1, "seeding_time": 86400, "label": ""}
+world["deluge"].append(UN); S12, by12 = rescan(140); a12 = d.about(c); world["deluge"].remove(UN)
+check("one Deluge torrent in a folder not seen here lists a file of the orphan's name: that file is not called free, the rest are, and About warns",
+      by12[P["look_dl"]]["code"] != "ORPHAN" and not by12[P["look_dl"]]["removable"] and "may be this file under another path" in by12[P["look_dl"]]["evidence"] and by12[P["dup_dl"]]["removable"]
+      and d.CLIENT_STATUS["Deluge"]["ok"] and d.CLIENT_STATUS["Deluge"].get("warn") and any(h["level"] == "warn" and h["text"].startswith("Deluge:") for h in a12["health"]), (by12[P["look_dl"]]["evidence"][-160:], d.CLIENT_STATUS["Deluge"]))
+rescan(150)
+# ---- #50 (2026-12-16): a client's seeding clock that has obviously been reset (Deluge killed before it saved its counters: a torrent that
+# finished 45 days ago reports 2 days seeded) is said on the row and in About, in plain words. The seeding rule is not changed by it
+S13, by13 = rescan(160); a13 = d.about(c); r13 = by13[P["hdr_dl"]]
+check("seeding clock: with every client's times in step, no row and no About line says a clock looks reset", not any("clock looks reset" in i["plain"] for i in S13["items"]) and not any("clock looks reset" in h["text"] for h in a13["health"]), [i["plain"][-120:] for i in S13["items"] if "clock" in i["plain"]][:2])
+T_h = next(t for t in world["deluge"] if t["id"] == "hdr1"); T_h.update(added=time.time() - 46 * 86400, completed=time.time() - 45 * 86400)
+T_tr = next(t for t in world["transmission"] if t["id"] == 2); T_tr.update(added=time.time() - 61 * 86400, completed=time.time() - 60 * 86400)
+QB = {"id": "qb-clock", "name": "Look.Alike.Download", "save_path": os.path.dirname(P["look_dl"]), "files": [os.path.basename(P["look_dl"])], "state": "uploading", "ratio": 0.2, "seeding_time": 3 * 86400, "label": "", "added": time.time() - 31 * 86400, "completed": time.time() - 30 * 86400}
+world["qbit"].append(QB); S14, by14 = rescan(170); a14 = d.about(c); r14 = by14[P["hdr_dl"]]
+check("seeding clock: Deluge reports 2 days for a torrent that finished 45 days ago: the row says its seeding clock looks reset, and why, in plain words",
+      "Deluge's seeding clock looks reset: the torrent finished 45 days ago, but Deluge reports 2 days of seeding." in r14["plain"] and "stopped without saving" in r14["plain"] and "still goes by Deluge's number" in r14["plain"] and r14["plain"].endswith("."), r14["plain"][-330:])
+check("seeding clock: About says it for Deluge once, as a warning with the count (the client's own line stays as it was)",
+      sum(1 for h in a14["health"] if h["level"] == "warn" and h["text"].startswith("Deluge's seeding clock looks reset for 1 torrent:")) == 1 and d.CLIENT_STATUS["Deluge"]["reset"] == 1 and "clock" not in d.CLIENT_STATUS["Deluge"]["note"], [h["text"][:90] for h in a14["health"] if "clock" in h["text"]])
+check("seeding clock: the rule is not changed by it: the row can go, waits and reads its numbers exactly as before",
+      (r14["removable"], r14["fixable"], r14["bulk"], r14["wait"], d.seeding_done(r14["client"])) == (r13["removable"], r13["fixable"], r13["bulk"], r13["wait"], d.seeding_done(r13["client"])) and r14["client"]["seeding_days"] == r13["client"]["seeding_days"], (r13["wait"], r14["wait"]))
+check("seeding clock: Transmission's and qBittorrent's dates are read the same way", any("Transmission's seeding clock looks reset" in by14[P[k]]["plain"] for k in ("tr_pack1", "tr_pack2")) and "qBittorrent's seeding clock looks reset" in by14[P["look_dl"]]["plain"]
+      and any(h["text"].startswith("Transmission's seeding clock looks reset for 1 torrent") for h in a14["health"]) and any(h["text"].startswith("qBittorrent's seeding clock looks reset for 1 torrent") for h in a14["health"]), (by14[P["tr_pack1"]]["plain"][-200:], by14[P["look_dl"]]["plain"][-200:]))
+check("seeding clock: the plan of a fix the rule holds back says it too", by14[P["hdr_dl"]]["fixable"] or "seeding clock looks reset" in " ".join(d.plan_fix(dict(c.execute("SELECT * FROM verdict WHERE path=?", (P["hdr_dl"],)).fetchone()))[1]))
+world["qbit"].remove(QB); [t.pop(k, None) for t in (T_h, T_tr) for k in ("added", "completed")]; S15, by15 = rescan(180)
+check("seeding clock: once the dates are in step again, the warning goes", not any("clock looks reset" in i["plain"] for i in S15["items"]) and not any("clock looks reset" in h["text"] for h in d.about(c)["health"]))
+day = 86400; tn = time.time(); ck = lambda seed, added, done, **kw: d.clock_check(dict({"finished": True, "seeding_days": seed}, **kw), added, done)  # noqa: E731
+check("seeding clock: a torrent that waited long to download but finished 2 days ago and seeded 2 days is in step (the finish counts, not the add)", ck(2, tn - 45 * day, tn - 2 * day) == 0)
+check("seeding clock: without a finish time the add time counts; a finish time in the future or a 'never' marker is not believed", ck(1, tn - 45 * day, 0) == 1 and ck(1, tn - 45 * day, 4294967295) == 1 and ck(1, tn - 45 * day, -1) == 1)
+check("seeding clock: small gaps are not called a reset (finished 10 days ago, 4.9 seeded; 5 days ago, 0 seeded), a big one is (14 days ago, 6.9 seeded)", ck(4.9, 0, tn - 10 * day) == 0 and ck(0, 0, tn - 5 * day) == 0 and ck(6.9, 0, tn - 14 * day) == 1)
+check("seeding clock: a torrent still downloading, a usenet download and wounded dates never warn, and never crash", ck(0, tn - 45 * day, tn - 45 * day, finished=False) == 0 and ck(0, tn - 45 * day, 0, usenet=True) == 0 and ck(0, "x", None) == 0 and ck(0, float("nan"), {"a": 1}) == 0)
+rescan(150)
 # a client that stops answering: the scan still completes and About says so
 srv.shutdown(); srv.server_close(); d.CLIENT_STATUS.clear()
 r2 = d.scan(now=now + 60); S2 = d.state(c); a2 = d.about(c)

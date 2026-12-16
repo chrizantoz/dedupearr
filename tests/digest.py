@@ -11,6 +11,7 @@ for k in ("NTFY_URL", "NTFY_TOKEN", "NTFY_TOKEN_FILE", "DIGEST", "SANDBOX"): os.
 import fake_disk  # noqa: E402
 fake_disk.build(DATA)
 import dedupearr as d  # noqa: E402
+fake_disk.planted_times(d)   # #48: files planted with an old date arrived on that date
 results = []
 def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(info)[:400]}]"))
 

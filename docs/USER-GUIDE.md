@@ -41,13 +41,15 @@ Each row is one file with a coloured chip:
 | 🟢 **Seeding only** | your client seeds it and nothing in the library came from it (software, extras, torrents you keep); the sentence says when it is an extra or a disc image | nothing; it goes when you remove the torrent |
 | 🟢 **Extra, not library** | an opening or ending without credits (NCOP, NCED), a trailer, sample or making-of, a disc image or software in a download folder, and nothing else is known about it | nothing; the arrs never import these, so it is neither waste nor a decision. Remove it in your client when you no longer want it |
 | ⚪ **Looks alike** | same size as a library file but different content | not a duplicate; worth a look if you expected one copy |
-| ⚪ **Old recycle-bin file** | in a recycle bin longer than your rule (30 days by default) | empty it |
+| ⚪ **Old recycle-bin file** | in a recycle bin longer than your rule (30 days by default), counted from the day it got there, not from the file's own date | empty it |
 | 🟢 **In the recycle bin** | in a recycle bin, within the rule | nothing yet |
 | 🟡 **Outside Plex's folders** | only with Plex connected: a library file in a folder none of your Plex libraries looks in, so Plex never shows it | add the folder to a Plex library, or move the file into a folder Plex already has; press **Ignore** if the folder is meant to stay out of Plex. No space is wasted |
 | ⚪ **Plex does not show it** | only with Plex connected: a library file inside a Plex folder that Plex has not indexed. Usually a name Plex cannot match, a trailer or other extra, or a scan that has not run | rename it the way Plex expects, or run a library scan in Plex. A note, not a decision; a file less than a day old is never called this |
 | 🔴 **Unsorted folder** | the folder name does not say whether this is library, downloads or a recycle bin | tell Dedupearr with `LIBRARY_DIRS`, `DOWNLOAD_DIRS` or `RECYCLE_DIRS` |
 
 Each row has one plain sentence that says what the file is and what would change. Download rows also show what the client says ("Deluge: seeding, ratio 1.31, 3 days"). Dedupearr reads Deluge, NZBGet, qBittorrent, rTorrent, Transmission and SABnzbd. Connect Sonarr or Radarr and it finds them on the arrs' own *Download Clients* page; a client that needs a password or API key still needs it typed in, because the arrs never share those. A row from rTorrent or Transmission whose seeding is done says **Remove it in rTorrent first**: Dedupearr reads those two but does not remove torrents from them yet, so it never moves a file they still expect to find and a **can go now** chip when your seeding rule is met, or when nothing holds the file at all. An **evidence** link underneath opens the numbers: the inodes, link counts, sizes and whether the checksums matched, plus the path of the other file when there is one.
+
+"Nothing holds it" is only said when every download client answered in the last scan. If one did not (it was restarting, its password changed), if one answered under paths Dedupearr cannot see (set `CLIENT_PATH_MAP`, see About), or if an arr uses a client Dedupearr cannot read, no row in the download folders is offered for a fix: it says **Not known yet** and why, and About names the client. When two torrents share one file (cross-seeding), the row names the one that keeps it longest and waits until every one of them is past your rule; Dedupearr removes one torrent at a time, so such a file says to remove the torrents in the client first. Right before any move, every client is asked again; if one does not answer, or a torrent appeared on the file since the scan, nothing moves.
 
 ## 🗂️ The tabs
 
@@ -122,6 +124,10 @@ Auditarr rewrites files (rewrap, track labels, time bar) and Dedupearr moves the
 ## 💬 Frequently asked
 
 **Why is almost everything "Stored twice"?** Your arr copies instead of hardlinking, usually because the library and the download folder are two different mounts in the arr's container. The fix is one share with two folders, as the arr guides describe. Dedupearr phase 2 will name the cause on the row.
+
+**A "Stored twice" row says it was merged before and came apart again. What does that mean?** Dedupearr made the two one file on that day, and now they are two files again. Something on the server copied one of them, usually a tool that moves folders between disks (a disk balancer) or a mover that copies instead of moving. Merging again works, but it won't stick until that stops, so such a row is left out of "can go right now" and out of "Move all shown". Put back after a merge is not "came apart": that one you did on purpose.
+
+**A row says the client's "seeding clock looks reset". What does that mean?** The client reports far fewer days of seeding than have passed since the torrent finished (for example finished 45 days ago, 2 days seeded). A client that is stopped without saving (killed, or out of memory) loses this count; a paused or queued torrent also counts less. Dedupearr only tells you: your seeding rule still goes by the client's number, so such a torrent waits longer than its age suggests. Change the rule on the Settings tab if you want it to go sooner.
 
 **A torrent is still seeding; can I delete the "Stored twice" download?** Not while it seeds: the client needs the file. Phase 3's relink keeps seeding and frees the space. Until then, leave it or remove the torrent in your client when its seeding time is up.
 

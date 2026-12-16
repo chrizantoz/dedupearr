@@ -8,7 +8,7 @@ Dedupearr is a nightly storage-truth bot for a **Sonarr / Radarr / torrent-clien
 - 🔗 **Hardlink**: two names for one file on disk. Your library file and the seeding torrent *should* be a hardlink, so the file is stored once. The evidence for it is a shared **inode** (the file's id on disk) and a **link count** of 2 or more.
 - 📄 **Copy**: two files with the same content. Twice the space. Happens when the arr could not hardlink (two mounts) and copied instead.
 - 🧾 **Evidence**: the numbers behind a verdict: inodes, link counts, sizes, and whether the checksums of the first, middle and last megabyte (or the whole file) matched.
-- 🗑️ **Recycle bin**: the folder your arr or Auditarr moves replaced files into (`.recycle`, `.trash`, …). Files older than `RECYCLE_DAYS` count as waste.
+- 🗑️ **Recycle bin**: the folder your arr or Auditarr moves replaced files into (`.recycle`, `.trash`, …). Files that have sat in the bin longer than `RECYCLE_DAYS` count as waste, counted from when they got there (a move keeps the file's own date, so that date is never used alone).
 
 ## 🩺 The verdicts
 
@@ -21,6 +21,8 @@ The left column is the internal code (handy when searching the code or the API);
 | LIBRARY_ONLY | one copy, in the library | 0 |
 | LIBRARY_TWIN | two names inside the library share one file | 0 |
 | DUPLICATE_COPY | library file and download are two files with identical content (checksums match) | the file's size |
+| (any download row) seeding clock looks reset | a finished torrent whose client reports less than half the time since it finished as seeding, a week or more short; said on the row and in About, never acted on (the rule keeps the client's number) | unchanged |
+| DUPLICATE_COPY, merged before | a pair Dedupearr relinked that is two files again (something copies files between disks); the row says when it was merged, About counts them, and it is left out of "can go right now", the morning message's figure and bulk; its own button still works | the file's size |
 | DUPLICATE_HEADER | same, except the first megabyte: a tag or title was edited in place on one copy; never to be relinked | the file's size |
 | LOOKALIKE | same size as a library file, different content | 0 |
 | DOWNLOAD_UNMATCHED | no library file has the same content; phase 2 asks the client whether it is a leftover, an orphan or still seeding | the file's size, counted as "to decide" |
@@ -37,7 +39,7 @@ The left column is the internal code (handy when searching the code or the API);
 | NOT_IN_PLEX | **Plex does not show it** (only with Plex connected): a library file inside a Plex library folder that Plex has not indexed: a name Plex cannot match, a trailer or other extra, or a scan that has not run. Never given to a file less than a day old. A quiet note | 0 |
 | OTHER | the folder name gives no hint (not library, downloads or recycle bin); set `LIBRARY_DIRS` / `DOWNLOAD_DIRS` / `RECYCLE_DIRS` | 0 |
 
-**Needs a decision** = DUPLICATE_COPY, DUPLICATE_HEADER, DOWNLOAD_UNMATCHED, DOWNLOAD_OTHER_RELEASE, LEFTOVER, ORPHAN, BIN_OLD, OTHER and NOT_IN_PLEX_FOLDER (a whole folder Plex cannot see is yours to decide; a single file Plex has not indexed, NOT_IN_PLEX, is only a note). Everything else is fine and shown under *Everything fine*. Each download row also carries its client's state ("Deluge: seeding, ratio 1.31, 3 days"; Deluge, NZBGet, qBittorrent, rTorrent, Transmission and SABnzbd are read, and with Sonarr or Radarr connected they are found on the arrs' own Download Clients page) and a **can go now** chip when your seeding rule (`SEED_MIN_RATIO` and `SEED_MIN_DAYS`, both reached by default; `SEED_RULE=either` relaxes it) is met or nothing holds the file.
+**Needs a decision** = DUPLICATE_COPY, DUPLICATE_HEADER, DOWNLOAD_UNMATCHED, DOWNLOAD_OTHER_RELEASE, LEFTOVER, ORPHAN, BIN_OLD, OTHER and NOT_IN_PLEX_FOLDER (a whole folder Plex cannot see is yours to decide; a single file Plex has not indexed, NOT_IN_PLEX, is only a note). Everything else is fine and shown under *Everything fine*. Each download row also carries its client's state ("Deluge: seeding, ratio 1.31, 3 days"; Deluge, NZBGet, qBittorrent, rTorrent, Transmission and SABnzbd are read, and with Sonarr or Radarr connected they are found on the arrs' own Download Clients page) and a **can go now** chip when your seeding rule (`SEED_MIN_RATIO` and `SEED_MIN_DAYS`, both reached by default; `SEED_RULE=either` relaxes it) is met or nothing holds the file. "Nothing holds it" needs a complete answer: while any client was not heard from, answered under paths Dedupearr cannot see, or an arr uses a client Dedupearr cannot read, download rows say *Not known yet* and get no fix; a file several torrents share (cross-seeding) is free only when every one of them is past the rule.
 
 ### 📺 What Plex shows (P2.5)
 

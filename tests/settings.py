@@ -12,6 +12,7 @@ now = time.time(); P = fake_disk.build(DATA, now); P.update(mock_clients.extra_f
 env = mock_clients.env_for(M); env.pop("RADARR_URL"); env.pop("RADARR_APIKEY"); env.pop("PLEX_URL"); PLEX_SECRET = env.pop("PLEX_TOKEN")   # Radarr and Plex are typed on the Setup tab in this test
 os.environ.update(CONFIG_DIR=os.path.join(TMP, "config"), SCAN_ROOTS=DATA, MIN_SIZE_MB="1", HASH_BUDGET_MB="100", CLIENT_TIMEOUT="5", **env)
 import dedupearr as d  # noqa: E402
+fake_disk.planted_times(d)   # #48: files planted with an old date arrived on that date
 results = []
 def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(info)[:240]}]"))
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close(); srv = d.serve(port, block=False); base = f"http://127.0.0.1:{port}"

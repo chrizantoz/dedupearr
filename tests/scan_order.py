@@ -22,6 +22,7 @@ if len(sys.argv) > 1:   # child: one scan with the folders listed in the given o
     now = time.time(); P = fake_disk.build(DATA, now); P.update(mock_clients.extra_files(DATA, fake_disk.blob)); mock_clients.start(mock_clients.world_for(P, DATA), port)
     os.environ.update(CONFIG_DIR=os.path.join(TMP, "config"), SCAN_ROOTS=DATA, MIN_SIZE_MB="1", HASH_BUDGET_MB="100", CLIENT_TIMEOUT="5", **mock_clients.env_for(M))
     import dedupearr as d
+    fake_disk.planted_times(d)   # #48: files planted with an old date arrived on that date
     d.scan(now=now); rel = lambda p: (p or "").replace(DATA, "")
     out = {rel(i["path"]): [i["code"], i["category"], rel(i.get("twin")), rel(i["evidence"]).replace(str(port), "PORT")] for i in d.state(d.db())["items"]}
     sys.stderr.write("ANSWERS " + json.dumps(out) + "\n"); shutil.rmtree(TMP, ignore_errors=True); os._exit(0)

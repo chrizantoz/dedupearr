@@ -5,13 +5,27 @@ import os, time
 
 MB = 1024 * 1024
 
+PLANTED = {}   # path -> (inode, date) for every file planted with a date; see planted_times()
+
 def blob(path, mb, seed, mtime=None):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     chunk = (seed.encode() * (MB // len(seed) + 1))[:MB]
     with open(path, "wb") as f:
         for _ in range(mb): f.write(chunk)
-    if mtime is not None: os.utime(path, (mtime, mtime))
+    PLANTED.pop(path, None)
+    if mtime is not None: os.utime(path, (mtime, mtime)); PLANTED[path] = (os.lstat(path).st_ino, os.lstat(path).st_mtime)
     return path
+
+def planted_times(d):
+    """#48: Dedupearr counts recycle-bin age from when a file got to its place (the later of its modified time and its inode change time), and nothing
+    can set a change time back: the fake disk is built in a second, so a file planted as 'binned 61 days ago' really arrived a second ago. With this, the
+    app believes the planted date for the files this module planted with a date, and only while each is that same file with that same date (same path,
+    inode and modified time). A file moved, rewritten or touched afterwards keeps its real time, so the tests of #48 still see real moves."""
+    real = d.arrived
+    def arrived(path, st):
+        got = PLANTED.get(path)
+        return got[1] if got and got == (st.st_ino, st.st_mtime) else real(path, st)
+    d.arrived = arrived
 
 def paths(root):
     """The same dict build() returns, for a disk that already exists (the demo builds the disk first, then starts the fake clients)."""

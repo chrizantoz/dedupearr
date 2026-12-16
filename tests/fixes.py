@@ -1,6 +1,6 @@
 """Phase 3 gate: a 'fix' in dry run must leave the disk and the clients exactly as they were, every fixable row must have a plan in plain words,
 a fix never runs during a scan, and every attempt is written to the actions log. Run: python tests/fixes.py   Exit 1 on failure."""
-import os, sys, json, time, tempfile, socket, hashlib, atexit, shutil
+import os, sys, json, time, tempfile, socket, hashlib, atexit, shutil, datetime
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT); sys.path.insert(0, os.path.dirname(__file__))
 TMP = tempfile.mkdtemp(prefix="dedupearr-fix-"); DATA = os.path.join(TMP, "data")
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the fake disk goes when the test ends, pass or fail (#36)
@@ -9,6 +9,7 @@ s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.clos
 now = time.time(); P = fake_disk.build(DATA, now); P.update(mock_clients.extra_files(DATA, fake_disk.blob)); world = mock_clients.world_for(P, DATA); srv = mock_clients.start(world, port)
 os.environ.update(CONFIG_DIR=os.path.join(TMP, "config"), SCAN_ROOTS=DATA, MIN_SIZE_MB="1", HASH_BUDGET_MB="100", CLIENT_TIMEOUT="5", FIX_MODE="dryrun", **mock_clients.env_for(M))
 import dedupearr as d  # noqa: E402
+fake_disk.planted_times(d)   # #48: files planted with an old date arrived on that date
 results = []
 def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(info)[:240]}]"))
 def snapshot(root):
@@ -122,6 +123,8 @@ rl = row(P["rt_left"]); vrl = dict(c.execute("SELECT * FROM verdict WHERE path=?
 code, obj = d.ui_fix(c, P["rt_left"]); code2, obj2 = d.remove_fix(c, vrl, ["x"])
 check("remove: an rTorrent leftover past the rule has no button, the fix is refused in words and the file stays where rTorrent expects it",
       rl and rl["code"] == "LEFTOVER" and not rl["fixable"] and code == 400 and code2 == 409 and "cannot remove torrents" in obj2.get("error", "") and os.path.exists(P["rt_left"]) and "_writes" not in world, (rl and rl["fixable"], code, code2, obj2))
+RT = next(t for t in world["rtorrent"] if t["id"] == "B1B2C3D4E5F60718293A4B5C6D7E8F9012345678"); world["rtorrent"].remove(RT); code3, obj3 = d.remove_fix(c, vrl, ["x"]); world["rtorrent"].append(RT)
+check("remove: an rTorrent row stays refused even when rTorrent no longer lists the torrent at fix time; the next scan judges the file again", code3 == 409 and "cannot remove torrents" in obj3.get("error", "") and os.path.exists(P["rt_left"]), (code3, obj3))
 d.client_remove({"client": "qBittorrent", "id": "abc123", "name": "x"}); check("remove: qBittorrent is told to keep the files too", world["_removed"][-1] == ("abc123", "false"), world["_removed"][-1])
 # ---- 'Move all shown' (2026-11-14): many plain moves in one press, each through the same checks; a torrent removal never rides along
 hid = next(h["id"] for h in d.holding(c)["items"] if h["orig"] == scary); d.restore_held(c, hid); world["deluge"].append(dict(T0))
@@ -244,5 +247,179 @@ check("lock: a path outside the scanned folders is refused before the lock looks
 check("lock: a file the scan never recorded is refused before the lock looks at the disk, and stays where it is", code3 == 409 and "no record of that file" in obj3["error"] and os.path.exists(STRAY), (code3, obj3))
 check("lock: none of those refused paths ever reached the lock", looked == [], looked)
 os.remove(STRAY)
+d.FIX_MODE = "dryrun"
+# ---- #43 (2026-12-16): right before any move, every client is asked again, live, not only the one named on the row. One that does not answer,
+# a torrent the scan did not see, or a client whose folders are not seen here stops the fix and the file stays where it is
+d.FIX_MODE = "on"; TV = os.path.join(DATA, "torrents", "tv"); FR = [os.path.join(TV, f"Nobody.Knows.free{k}.mkv") for k in (1, 2)]
+for k, b in enumerate(FR): fake_disk.blob(b, 2, f"unique-free{k}")
+SOLO = fake_disk.blob(os.path.join(TV, "Solo.Show.S01E01.1080p-GRP.mkv"), 4, "solo-e1"); SOLO_LIB = fake_disk.blob(os.path.join(DATA, "media", "tv", "Solo Show", "Season 01", "Solo Show - S01E01.mkv"), 4, "solo-e1")
+with open(SOLO_LIB, "r+b") as fh: fh.seek(100); fh.write(b"tagged-in-place")   # header differs: the download only waits for seeding, then a remove
+TS0 = {"id": "solo", "name": "Solo.Show.S01E01.1080p-GRP", "save_path": TV, "files": [os.path.basename(SOLO)], "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "tv"}
+world["deluge"].append(dict(TS0)); d.scan(now=now); n_rm = len(world["_removed"])
+check("remove fix test world: two orphans with a button that ride with 'Move all shown', and a torrent past the rule", all(row(b)["fix_kind"] == "bin" and row(b)["bulk"] for b in FR) and row(SOLO)["fix_kind"] == "remove", [row(b)["fix_kind"] for b in FR] + [row(SOLO)["code"], row(SOLO)["fix_kind"]])
+url = d.CLIENTS["Deluge"]["url"]; d.CLIENTS["Deluge"]["url"] = "http://127.0.0.1:9/deluge"; code, obj = d.ui_fix(c, FR[0]); code2, obj2 = d.ui_fix_all(c, FR); d.CLIENTS["Deluge"]["url"] = url
+check("holding bin: Deluge not answering at fix time stops even an orphan whose row names no client, and the answer names Deluge", code == 502 and "Deluge did not answer just now" in obj["error"] and "Nothing was changed" in obj["error"] and os.path.exists(FR[0]), (code, obj))
+check("holding bin: 'Move all shown' moves nothing while a client does not answer, and says why for each file", code2 == 200 and obj2["done"] == 0 and all(os.path.exists(b) for b in FR) and all("Deluge did not answer" in k["error"] for k in obj2["skipped"]), obj2)
+LATE = {"id": "late1", "name": "Nobody.Knows.free1", "save_path": TV, "files": [os.path.basename(FR[0])], "state": "Seeding", "ratio": 3.0, "seeding_time": 30 * 86400, "label": "tv"}
+world["deluge"].append(LATE); code, obj = d.ui_fix(c, FR[0]); world["deluge"].remove(LATE)
+check("holding bin: a torrent added since the scan holds the orphan now (even one past the rule): it stays, and the answer says so", code == 409 and "Deluge now holds this file" in obj["error"] and os.path.exists(FR[0]) and len(world["_removed"]) == n_rm, (code, obj))
+UNS = dict(LATE, id="unseen1", save_path="/somewhere/else"); world["deluge"].append(UNS); code, obj = d.ui_fix(c, FR[0]); world["deluge"].remove(UNS)
+check("holding bin: Deluge listing a file of the orphan's name in a folder not seen here stops the move", code == 409 and "cannot see" in obj["error"] and os.path.exists(FR[0]), (code, obj))
+saved_sp = [(t, t["save_path"]) for t in world["deluge"]]
+for t in world["deluge"]: t["save_path"] = t["save_path"].replace(f"{DATA}/torrents", "/downloads")
+code, obj = d.ui_fix(c, FR[0]); code2, obj2 = d.ui_fix(c, SOLO)
+for t, sp in saved_sp: t["save_path"] = sp
+check("remove fix and holding bin: Deluge answering in folders not seen here (path map gone) stops both, and names CLIENT_PATH_MAP",
+      code == 502 and code2 == 502 and "none of its folders" in obj["error"] and "CLIENT_PATH_MAP" in obj2["error"] and os.path.exists(FR[0]) and os.path.exists(SOLO) and len(world["_removed"]) == n_rm, (code, obj, code2, obj2))
+sab = next(e for e in world["downloadclients"]["sonarr"] if e["implementation"] == "Sabnzbd"); sab0 = json.loads(json.dumps(sab)); sab["enable"] = False; next(f for f in sab["fields"] if f["name"] == "port")["value"] = 9
+r = row(P["sab_done"]); code, obj = d.ui_fix(c, P["sab_done"]); sab.clear(); sab.update(sab0)
+check("remove fix: the usenet client that held the file at the scan is switched off in Sonarr and silent now: its job is not taken as gone, nothing moves",
+      r["fix_kind"] == "remove" and code == 409 and "SABnzbd held this file at the last scan" in obj["error"] and os.path.exists(P["sab_done"]), (r["fix_kind"], code, obj))
+# ---- #44 (2026-12-16): a second torrent on the same file. Removing the one past the rule would leave the other (private, ratio 0.1) without its file
+XS = dict(TS0, id="xseed", name=TS0["name"] + " (cross-seed)", ratio=0.1, seeding_time=86400, private=True); world["deluge"].insert(0, XS)
+code, obj = d.ui_fix(c, SOLO)
+check("remove fix: a cross-seed added since the scan is seen at fix time: nothing moves and no torrent is removed", code == 409 and "Deluge now holds this file" in obj["error"] and os.path.exists(SOLO) and len(world["_removed"]) == n_rm and any(t["id"] == "solo" for t in world["deluge"]), (code, obj))
+d.scan(now=now); r = row(SOLO); code, obj = d.ui_fix(c, SOLO)
+check("remove fix: scanned with both torrents, the row waits for the private one and pressing anyway changes nothing", not r["fixable"] and r["client"]["id"] == "xseed" and code == 400 and "still seeding" in obj["error"] and os.path.exists(SOLO) and len(world["_removed"]) == n_rm, (r["fixable"], code, obj))
+XS.update(ratio=2.5, seeding_time=30 * 86400, private=False); d.scan(now=now); r = row(SOLO); code, obj = d.ui_fix(c, SOLO)
+check("remove fix: both past the rule, still one file for two torrents: no button, and a press is refused in words with nothing moved", r["removable"] and not r["fixable"] and code == 400 and "2 torrents share this file" in obj["error"] and os.path.exists(SOLO) and len(world["_removed"]) == n_rm, (r["wait"], code, obj))
+world["deluge"].remove(XS)
+QP = os.path.join(TV, "Quad.Show.S01.1080p-GRP"); QL = os.path.join(DATA, "media", "tv", "Quad Show", "Season 01"); Q = {k: os.path.join(QP, f"Quad.Show.S01E0{k}.mkv") for k in (1, 2)}
+for k in (1, 2):
+    fake_disk.blob(Q[k], 3 + k, f"quad-e{k}"); ql = fake_disk.blob(os.path.join(QL, f"Quad Show - S01E0{k}.mkv"), 3 + k, f"quad-e{k}")
+    with open(ql, "r+b") as fh: fh.seek(100); fh.write(b"tagged-in-place")   # header differs: a remove, not a relink
+TQ = {"id": "quad", "name": "Quad.Show.S01.1080p-GRP", "save_path": TV, "files": [os.path.relpath(Q[k], TV) for k in (1, 2)], "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "tv"}
+TQX = dict(TQ, id="quad-x", name="Quad.Show.S01E02.1080p-GRP", files=[TQ["files"][1]]); world["deluge"] += [TQ, TQX]; d.scan(now=now); r = row(Q[1]); code, obj = d.ui_fix(c, Q[1])
+check("pack: another torrent also holds one file of the season pack: the pack row has no button, says why, and a press moves nothing",
+      r["code"] == "DUPLICATE_HEADER" and not r["fixable"] and "cross-seeding" in r["wait"] and code == 409 and "cross-seeding" in obj["error"] and all(os.path.exists(q) for q in Q.values()) and len(world["_removed"]) == n_rm, (r["code"], r["wait"], code, obj))
+world["deluge"] = [t for t in world["deluge"] if t["id"] not in ("quad", "quad-x")]
+# ---- #46 (2026-12-16): after a restart, a client found only through an arr is still asked at the address the last scan used
+url = d.CLIENTS["Deluge"]["url"]; d.CLIENTS["Deluge"]["url"] = ""; d.scan(now=now); r = row(SOLO); plan = d.kv_get(c, "client_plan")
+check("restart: Deluge found through Sonarr is read, and the stored plan keeps its address but never a password", r["fixable"] and r["fix_kind"] == "remove" and "/deluge" in plan and "password" not in plan and '"test"' not in plan.replace('"user": "test"', ""), (r["fixable"], plan))
+d.ACTIVE.clear(); T = next(t for t in world["deluge"] if t["id"] == "solo"); T.update(ratio=0.05, seeding_time=86400)   # Deluge lost its counters meanwhile
+code, obj = d.ui_fix(c, SOLO)
+check("restart: the torrent's ratio fell since the scan: Deluge is asked again (not taken as gone) and nothing moves", code == 409 and "seeding rule" in obj["error"] and os.path.exists(SOLO) and len(world["_removed"]) == n_rm, (code, obj))
+T.update(ratio=TS0["ratio"], seeding_time=TS0["seeding_time"]); saved_dc = json.loads(json.dumps(world["downloadclients"])); world["downloadclients"]["sonarr"] = [e for e in world["downloadclients"]["sonarr"] if e["implementation"] != "Deluge"]; d.ACTIVE.clear()
+code, obj = d.ui_fix(c, SOLO); world["downloadclients"] = saved_dc; d.CLIENTS["Deluge"]["url"] = url
+check("restart: with no arr listing Deluge any more, the address the last scan used is asked, and Deluge is told to remove the torrent (files kept)",
+      code == 200 and not os.path.exists(SOLO) and world["_removed"][n_rm:] == [("solo", False)], (code, obj, world["_removed"][n_rm:]))
+# ---- #43 (2026-12-16): a relink keeps the client seeding, but never while a client is still writing the file
+TW = fake_disk.blob(os.path.join(TV, "Twin.Show.S01E01.1080p-GRP.mkv"), 3, "twin-e1"); fake_disk.blob(os.path.join(DATA, "media", "tv", "Twin Show", "Season 01", "Twin Show - S01E01.mkv"), 3, "twin-e1")
+TT = {"id": "twin", "name": "Twin.Show.S01E01.1080p-GRP", "save_path": TV, "files": [os.path.basename(TW)], "state": "Seeding", "ratio": 0.2, "seeding_time": 86400, "label": "tv"}
+world["deluge"].append(TT); d.scan(now=now); r = row(TW); TT["finished"] = False; code, obj = d.ui_fix(c, TW); TT.pop("finished")
+check("relink: a client that is downloading the file again right now (the scan said finished) stops the relink, and nothing changes",
+      r["fix_kind"] == "relink" and code == 409 and "downloading this file right now" in obj.get("error", "") and os.path.exists(TW) and os.lstat(TW).st_nlink == 1, (r["fix_kind"], code, obj))
+d.FIX_MODE = "dryrun"
+# ---- #47 (2026-12-16): a move is recorded before it happens. A process that dies, or a database that is busy, between the move and its record
+# never leaves a file in the holding bin that nothing records (no Put back, never deleted), and a relink never leaves the download's name missing
+import sqlite3  # noqa: E402
+class Crash(BaseException): pass   # the process dies here: nothing after this line runs, and what was not committed is lost
+class Conn:   # the app's connection, with one chosen statement dying, one commit finding the database busy, or something running right after the first commit
+    def __init__(s, c, die_on=None, busy_commit=None, after=None): s.c, s.die_on, s.busy_commit, s.after, s.n = c, die_on, busy_commit, after, 0
+    def execute(s, sql, *a):
+        if s.die_on and sql.startswith(s.die_on): raise Crash()
+        return s.c.execute(sql, *a)
+    def commit(s):
+        s.n += 1
+        if s.n == s.busy_commit: raise sqlite3.OperationalError("database is locked")
+        r = s.c.commit()
+        if s.after and s.n == 1: s.after()
+        return r
+    def rollback(s): return s.c.rollback()
+def died(fn):
+    try: fn()
+    except Crash: c.rollback()   # the dead process's open transaction is gone
+def pending(p):
+    c2 = d.db(); out = [dict(r) for r in c2.execute("SELECT * FROM held WHERE orig=? AND restored IS NULL AND purged IS NULL", (p,))]; c2.close(); return out
+def in_bin(name): return [os.path.join(dp, f) for dp, _, fs in os.walk(d.HOLDING_DIR) for f in fs if f == name]
+d.FIX_MODE = "on"; CR = [fake_disk.blob(os.path.join(TV, f"Nobody.Knows.crash{k}.mkv"), 2, f"unique-crash{k}") for k in (1, 2, 3)]; d.scan(now=now); inos = [os.lstat(x).st_ino for x in CR]
+died(lambda: d.hold_file(Conn(c, die_on="UPDATE held SET state=NULL"), CR[0], "bin", "test")); hr = pending(CR[0])
+check("holding bin, process dies right after the move: the file is in the bin and its record was saved first (marked as a move under way)", not os.path.exists(CR[0]) and len(hr) == 1 and hr[0]["state"] == "moving" and os.lstat(hr[0]["held"]).st_ino == inos[0], hr)
+check("holding bin: a move under way is not listed for Put back and cannot be put back by hand yet", not any(h["orig"] == CR[0] for h in d.holding(c)["items"]) and d.restore_held(c, hr[0]["id"])[0] == 409)
+out = d.reconcile_holding(c); hr = pending(CR[0])
+check("holding bin: on the next start the move is finished: listed, and Put back returns the same file", out.get("done") == 1 and hr[0]["state"] is None and any(h["orig"] == CR[0] for h in d.holding(c)["items"]) and d.restore_held(c, hr[0]["id"])[0] == 200 and os.lstat(CR[0]).st_ino == inos[0], (out, hr))
+_ren = os.rename
+def _die(*a): raise Crash()
+os.rename = _die; died(lambda: d.hold_file(c, CR[1], "bin", "test")); os.rename = _ren
+check("holding bin, process dies after the record but before the move: the file never left", os.lstat(CR[1]).st_ino == inos[1] and pending(CR[1])[0]["state"] == "moving", pending(CR[1]))
+out = d.reconcile_holding(c); check("holding bin: on the next start that record is dropped and the file is untouched", out.get("undone") == 1 and pending(CR[1]) == [] and os.lstat(CR[1]).st_ino == inos[1], out)
+code, obj = d.hold_file(Conn(c, busy_commit=1), CR[1], "bin", "test")
+check("holding bin, database busy before the move: nothing moves and nothing is recorded", code == 503 and "nothing was moved" in obj["error"] and os.lstat(CR[1]).st_ino == inos[1] and pending(CR[1]) == [], (code, obj))
+code, obj = d.hold_file(Conn(c, busy_commit=2), CR[1], "bin", "test")
+check("holding bin, database busy right after the move: the move is undone, no record and no copy is left in the bin", code == 503 and "undone" in obj["error"] and os.lstat(CR[1]).st_ino == inos[1] and pending(CR[1]) == [] and in_bin(os.path.basename(CR[1])) == [], (code, obj))
+died(lambda: d.hold_file(Conn(c, die_on="UPDATE held SET state=NULL"), CR[2], "bin", "test")); d.scan(now=now); n_bin, _ = d.purge_holding(c, time.time() + (d.HOLD_DAYS + 1) * 86400)
+check("holding bin: a cut-short move settled by the next scan is deleted when its days run out, like any other", n_bin >= 1 and in_bin(os.path.basename(CR[2])) == [] and pending(CR[2]) == [], (n_bin, in_bin(os.path.basename(CR[2]))))
+c2 = d.db(); CR4, CR5, CR6 = [fake_disk.blob(os.path.join(TV, f"Nobody.Knows.crash{k}.mkv"), 2, f"unique-crash{k}") for k in (4, 5, 6)]; d.scan(now=now)
+ld = d.LOCK_DIR; d.LOCK_DIR = os.path.join(CR6, "no-lock-folder")   # no lock folder can exist under a file: only the process's own list of moves under way protects
+code, obj = d.hold_file(Conn(c, after=lambda: d.reconcile_holding(c2)), CR4, "bin", "test"); hr = pending(CR4); d.LOCK_DIR = ld
+check("holding bin: a scan beside a move (no lock folder), settling cut-short moves the moment its record is saved, leaves it alone: the move finishes, recorded, with Put back",
+      code == 200 and len(hr) == 1 and hr[0]["state"] is None and any(h["orig"] == CR4 for h in d.holding(c)["items"]), (code, obj, hr))
+def other_run():   # another run of Dedupearr (a --scan beside the daemon) cannot see this process's moves; only the lock the move holds tells it
+    mine = set(d.MOVING); d.MOVING.clear()
+    try: d.reconcile_holding(c2)
+    finally: d.MOVING.update(mine)
+code, obj = d.hold_file(Conn(c, after=other_run), CR5, "bin", "test"); hr = pending(CR5)
+check("holding bin: another run of the app leaves a move under way alone too, by the lock the move holds", code == 200 and len(hr) == 1 and hr[0]["state"] is None and any(h["orig"] == CR5 for h in d.holding(c)["items"]), (code, obj, hr))
+died(lambda: d.hold_file(Conn(c, die_on="UPDATE held SET state=NULL"), CR6, "bin", "test")); hid6 = pending(CR6)[0]["id"]; _lr = d._lock_read
+def finished_meanwhile(m): c2.execute("UPDATE held SET state=NULL, note='finished by the other run' WHERE id=?", (hid6,)); c2.commit(); return _lr(m)
+d._lock_read = finished_meanwhile; out = d.reconcile_holding(c); d._lock_read = _lr
+check("holding bin: a move that was finished while the list of cut-short moves was read is not settled a second time", out == {} and pending(CR6)[0]["note"] == "finished by the other run", (out, pending(CR6)))
+CR7 = fake_disk.blob(os.path.join(TV, "Crash Folder", "Nobody.Knows.crash7.mkv"), 2, "unique-crash7"); d.scan(now=now)
+code, obj = d.hold_file(Conn(c, busy_commit=2), CR7, "bin", "test", now)
+check("holding bin: a move undone because the database was busy leaves no empty folder behind in the bin", code == 503 and os.path.exists(CR7) and not os.path.isdir(os.path.dirname(d.hold_target(CR7, now))) and os.path.isdir(d.HOLDING_DIR), (code, obj))
+c2.close()
+RL = fake_disk.blob(os.path.join(TV, "Crash.Show.S01E01.1080p-GRP.mkv"), 3, "crash-rl"); RLL = fake_disk.blob(os.path.join(DATA, "media", "tv", "Crash Show", "Season 01", "Crash Show - S01E01.mkv"), 3, "crash-rl")
+d.scan(now=now); ino_c, ino_l = os.lstat(RL).st_ino, os.lstat(RLL).st_ino; r = row(RL); _lnk = os.link; spare = lambda: [n for n in os.listdir(TV) if n.startswith(".dedupearr-relink-")]  # noqa: E731
+def lnk_die(a, b):
+    if os.path.basename(b).startswith(".dedupearr-relink-"): raise Crash()
+    return _lnk(a, b)
+os.link = lnk_die; died(lambda: d.ui_fix(c, RL)); os.link = _lnk
+check("relink, process dies while the library file gets its spare name: the download's name is still there, still the copy", r["fix_kind"] == "relink" and os.path.exists(RL) and os.lstat(RL).st_ino == ino_c and os.lstat(RLL).st_nlink == 1, (r["fix_kind"], os.path.exists(RL)))
+out = d.reconcile_holding(c)
+check("relink: on the next start the half step is undone: no second name in the bin, no record", out.get("undone") == 1 and pending(RL) == [] and os.lstat(RL).st_nlink == 1 and in_bin(os.path.basename(RL)) == [] and spare() == [], (out, pending(RL)))
+def ren_die(after):
+    def f(a, b):
+        if os.path.basename(a).startswith(".dedupearr-relink-"):
+            if after: _ren(a, b)
+            raise Crash()
+        return _ren(a, b)
+    return f
+d.scan(now=now); os.rename = ren_die(False); died(lambda: d.ui_fix(c, RL)); os.rename = _ren
+check("relink, process dies just before the library file takes the download's name: the name is still the copy", os.lstat(RL).st_ino == ino_c and os.lstat(RLL).st_nlink == 2 and spare(), (os.lstat(RLL).st_nlink, spare()))
+out = d.reconcile_holding(c)
+check("relink: on the next start the spare name and the second name in the bin are taken away again", out.get("undone") == 1 and pending(RL) == [] and os.lstat(RL).st_nlink == 1 and os.lstat(RLL).st_nlink == 1 and spare() == [] and in_bin(os.path.basename(RL)) == [], out)
+d.scan(now=now); os.rename = ren_die(True); died(lambda: d.ui_fix(c, RL)); os.rename = _ren
+check("relink, process dies right after the last step: the download's name is already the library file", os.lstat(RL).st_ino == ino_l and pending(RL)[0]["state"] == "moving")
+out = d.reconcile_holding(c); hr = pending(RL)
+check("relink: on the next start the record is finished: the copy waits in the bin and Put back swaps it in again", out.get("done") == 1 and hr[0]["state"] is None and os.lstat(hr[0]["held"]).st_ino == ino_c and d.restore_held(c, hr[0]["id"])[0] == 200 and os.lstat(RL).st_ino == ino_c and os.lstat(RLL).st_nlink == 1, (out, hr))
+def lnk_fail(a, b):
+    if os.path.basename(b).startswith(".dedupearr-relink-"): raise OSError(5, "Input/output error")
+    return _lnk(a, b)
+d.scan(now=now); os.link = lnk_fail; code, obj = d.ui_fix(c, RL); os.link = _lnk
+check("relink: the library's spare name cannot be made after the copy got its name in the bin: that name goes again, no record, nothing changed",
+      code == 500 and "back in its place" in obj["error"] and pending(RL) == [] and os.lstat(RL).st_ino == ino_c and os.lstat(RL).st_nlink == 1 and in_bin(os.path.basename(RL)) == [], (code, obj))
+d.FIX_MODE = "dryrun"
+# ---- #49 (2026-12-16): a pair Dedupearr merged that something copies apart again (a disk balancer moving library folders between disks).
+# The row says so in plain words; it never counts in 'can go right now', the morning message or 'Move all'; its own button still works
+d.FIX_MODE = "on"; SP = fake_disk.blob(os.path.join(TV, "Split.Show.S01E01.1080p-GRP.mkv"), 3, "split-show"); SPL = fake_disk.blob(os.path.join(DATA, "media", "tv", "Split Show", "Season 01", "Split Show - S01E01.mkv"), 3, "split-show")
+def sp_row(): S_ = d.state(c); return S_, next((i for i in S_["items"] if i["path"] == SP), None)
+d.scan(now=now); S0, v0 = sp_row(); dg0 = d.digest(c)["now_bytes"]; sz = os.lstat(SP).st_size
+check("split: before any merge, an identical download nobody holds is a relink that can go right now, no warning", v0 and v0["code"] == "DUPLICATE_COPY" and v0["fix_kind"] == "relink" and v0["removable"] and not v0["split"] and "came apart" not in v0["plain"], v0)
+code, obj = d.ui_fix(c, SP); mg = c.execute("SELECT * FROM merged WHERE path=?", (SP,)).fetchone()
+check("split: a relink writes down the pair it merged, with the day and the library file's inode", code == 200 and mg and mg["twin"] == SPL and mg["ino"] == os.lstat(SPL).st_ino and mg["held_id"] == obj["held_id"], (code, obj, mg and dict(mg)))
+d.scan(now=now); check("split: while the pair stays one file, nothing is said", row(SP)["code"] == "LINKED_SEED" and not any("came apart" in h["text"] for h in d.about(c)["health"]))
+tmp = SP + ".balancer"; shutil.copyfile(SPL, tmp); os.replace(tmp, SP); ino_split = os.lstat(SP).st_ino   # what the disk balancer does: the name now points at a separate copy
+d.scan(now=now); S1, v1 = sp_row(); day = datetime.datetime.fromtimestamp(mg["at"]).strftime("%Y-%m-%d")
+check("split: the row says when it was merged and that it came apart again, in plain words", v1["code"] == "DUPLICATE_COPY" and v1["split"] and f"Merged on {day}, came apart again" in v1["plain"] and "copies files between disks" in v1["plain"] and "won't stick" in v1["plain"] and day in v1["evidence"], v1["plain"])
+check("split: it never counts in 'can go right now' and has no 'can go now' chip", not v1["removable"] and S1["now_bytes"] == S0["now_bytes"] - sz, (S0["now_bytes"], S1["now_bytes"], sz))
+check("split: the morning message's 'can go right now' leaves it out too", d.digest(c)["now_bytes"] == dg0 - sz, (dg0, d.digest(c)["now_bytes"]))
+check("split: it never rides along with 'Move all shown', and says why", not v1["bulk"] and (lambda r: r[1]["done"] == 0 and "came apart again" in r[1]["skipped"][0]["error"])(d.ui_fix_all(c, [SP])) and os.lstat(SP).st_ino == ino_split)
+check("split: About names it once, as a warning", any(h["level"] == "warn" and "came apart again" in h["text"] and "1 download " in h["text"] for h in d.about(c)["health"]))
+check("split: the plan says it first, and its own button still works (not a hard refusal)", v1["fixable"] and v1["fix_kind"] == "relink" and "came apart again" in d.plan_fix(dict(c.execute("SELECT * FROM verdict WHERE path=?", (SP,)).fetchone()))[1][0])
+vsp = dict(c.execute("SELECT * FROM verdict WHERE path=?", (SP,)).fetchone()); code, obj = d.relink_fix(c, vsp, d.plan_fix(vsp)[1], now=time.time() + 86400)   # a day later: today's slot in the holding bin still holds the first merge's copy
+mg2 = c.execute("SELECT * FROM merged WHERE path=?", (SP,)).fetchone(); d.scan(now=now)
+check("split: merged again from its row: one file again, the record is the new merge, and the warning is gone", code == 200 and os.lstat(SP).st_ino == os.lstat(SPL).st_ino and mg2["held_id"] == obj["held_id"] and row(SP)["code"] == "LINKED_SEED" and not any("came apart" in h["text"] for h in d.about(c)["health"]), (code, obj))
+code, obj = d.restore_held(c, obj["held_id"]); d.scan(now=now); S2, v2 = sp_row()
+check("split: Put back undoes the merge on purpose, so the pair is not called 'came apart' afterwards", code == 200 and os.lstat(SP).st_ino == ino_split and c.execute("SELECT 1 FROM merged WHERE path=?", (SP,)).fetchone() is None and v2["code"] == "DUPLICATE_COPY" and not v2["split"] and "came apart" not in v2["plain"] and v2["removable"], (code, v2 and v2["plain"]))
 d.FIX_MODE = "dryrun"
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

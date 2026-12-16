@@ -8,6 +8,7 @@ os.environ.update(CONFIG_DIR=os.path.join(TMP, "config"), SCAN_ROOTS=f"{DATA},{M
 os.makedirs(os.path.join(TMP, "empty"))
 import fake_disk  # noqa: E402
 import dedupearr as d  # noqa: E402
+fake_disk.planted_times(d)   # #48: files planted with an old date arrived on that date
 results = []
 def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(info)[:220]}]"))
 P = fake_disk.build(DATA)
