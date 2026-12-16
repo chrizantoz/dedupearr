@@ -362,6 +362,9 @@ died(lambda: d.hold_file(Conn(c, die_on="UPDATE held SET state=NULL"), CR6, "bin
 def finished_meanwhile(m): c2.execute("UPDATE held SET state=NULL, note='finished by the other run' WHERE id=?", (hid6,)); c2.commit(); return _lr(m)
 d._lock_read = finished_meanwhile; out = d.reconcile_holding(c); d._lock_read = _lr
 check("holding bin: a move that was finished while the list of cut-short moves was read is not settled a second time", out == {} and pending(CR6)[0]["note"] == "finished by the other run", (out, pending(CR6)))
+CR7 = fake_disk.blob(os.path.join(TV, "Crash Folder", "Nobody.Knows.crash7.mkv"), 2, "unique-crash7"); d.scan(now=now)
+code, obj = d.hold_file(Conn(c, busy_commit=2), CR7, "bin", "test", now)
+check("holding bin: a move undone because the database was busy leaves no empty folder behind in the bin", code == 503 and os.path.exists(CR7) and not os.path.isdir(os.path.dirname(d.hold_target(CR7, now))) and os.path.isdir(d.HOLDING_DIR), (code, obj))
 c2.close()
 RL = fake_disk.blob(os.path.join(TV, "Crash.Show.S01E01.1080p-GRP.mkv"), 3, "crash-rl"); RLL = fake_disk.blob(os.path.join(DATA, "media", "tv", "Crash Show", "Season 01", "Crash Show - S01E01.mkv"), 3, "crash-rl")
 d.scan(now=now); ino_c, ino_l = os.lstat(RL).st_ino, os.lstat(RLL).st_ino; r = row(RL); _lnk = os.link; spare = lambda: [n for n in os.listdir(TV) if n.startswith(".dedupearr-relink-")]  # noqa: E731

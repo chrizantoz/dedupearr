@@ -152,7 +152,6 @@ def clock_check(info, added, completed):
     if since_d >= CLOCK_MIN_DAYS and seed_d < since_d / 2 and since_d - seed_d >= CLOCK_MIN_DAYS:
         info["clock"] = {"since_days": round(since_d, 1), "seeding_days": round(seed_d, 1), "from": frm}; return 1
     return 0
-def clock_note(n): return f"; its seeding clock looks reset for {n} torrent{'s' if n != 1 else ''}" if n else ""
 def read_deluge(cfg=None, timeout=None):
     cfg = cfg or active_cfg("Deluge"); _no_address(cfg)
     call = deluge_session(cfg)
@@ -165,7 +164,7 @@ def read_deluge(cfg=None, timeout=None):
                 "private": t.get("private") if isinstance(t.get("private"), bool) else None}
         reset += clock_check(info, t.get("time_added"), t.get("completed_time"))
         for f in t.get("files") or []: _hold(out, map_client_path(os.path.join(t["save_path"], f["path"])), info)
-    CLIENT_STATUS["Deluge"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents" + clock_note(reset), "reset": reset}; return out
+    CLIENT_STATUS["Deluge"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents", "reset": reset}; return out
 
 def read_nzbget(cfg=None, timeout=None):
     cfg = cfg or active_cfg("NZBGet"); _no_address(cfg)
@@ -198,7 +197,7 @@ def read_qbit(cfg=None, timeout=None):
                 "private": next((t[k] for k in ("private", "is_private", "isPrivate") if isinstance(t.get(k), bool)), None)}
         reset += clock_check(info, t.get("added_on"), t.get("completion_on"))
         for f in http_json(base + "/torrents/files?hash=" + t["hash"], cj=cj) or []: _hold(out, map_client_path(os.path.join(t["save_path"], f["name"])), info)
-    CLIENT_STATUS["qBittorrent"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents" + clock_note(reset), "reset": reset}; return out
+    CLIENT_STATUS["qBittorrent"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents", "reset": reset}; return out
 
 def _basic(user, password): return {"Authorization": "Basic " + base64.b64encode(f"{user}:{password}".encode()).decode()} if user or password else {}
 def _num(x, d=0.0):
@@ -269,7 +268,7 @@ def read_transmission(cfg=None, timeout=None):
         reset += clock_check(info, t.get("addedDate"), t.get("doneDate"))
         for f in t.get("files") if isinstance(t.get("files"), list) else []:
             if isinstance(f, dict) and isinstance(f.get("name"), str) and f["name"]: _hold(out, map_client_path(os.path.join(d_, f["name"])), info)
-    CLIENT_STATUS["Transmission"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents" + clock_note(reset), "reset": reset}; return out
+    CLIENT_STATUS["Transmission"] = {"ok": True, "n": len(ts), "note": f"{len(ts)} torrents", "reset": reset}; return out
 
 SAB_DONE = {"completed": "finished", "failed": "failed"}
 def read_sabnzbd(cfg=None, timeout=None):
@@ -1339,6 +1338,7 @@ def _settle(c, r, finish=True):
         elif at_d == copy: res, sql = "done", done   # something new sits at the old name: the copy stays in the bin, recorded, and Put back waits for that place
         elif at_o == copy: res, sql = "undone", gone   # it never moved
         else: res, sql = "lost", ("UPDATE held SET state='lost', note=? WHERE id=?", ("a move cut short found the file at neither place, so it was left alone", r["id"]))
+        if res == "undone": tidy_holding(os.path.dirname(dest))   # no empty folders left in the bin by a move that did not happen
     except OSError as e: note_error(f"holding bin: a move cut short could not be settled for {orig}: {e}"); return "lost"
     try: c.execute(*sql); (c.execute("DELETE FROM verdict WHERE path=?", (orig,)), c.execute("DELETE FROM file WHERE path=?", (orig,))) if res == "done" else None; c.commit()
     except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not record how a cut-short move ended ({e}); the next start looks again")

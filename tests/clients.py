@@ -185,8 +185,8 @@ QB = {"id": "qb-clock", "name": "Look.Alike.Download", "save_path": os.path.dirn
 world["qbit"].append(QB); S14, by14 = rescan(170); a14 = d.about(c); r14 = by14[P["hdr_dl"]]
 check("seeding clock: Deluge reports 2 days for a torrent that finished 45 days ago: the row says its seeding clock looks reset, and why, in plain words",
       "Deluge's seeding clock looks reset: the torrent finished 45 days ago, but Deluge reports 2 days of seeding." in r14["plain"] and "stopped without saving" in r14["plain"] and "still goes by Deluge's number" in r14["plain"] and r14["plain"].endswith("."), r14["plain"][-330:])
-check("seeding clock: About says it for Deluge once, as a warning with the count, and the client line carries it too",
-      sum(1 for h in a14["health"] if h["level"] == "warn" and h["text"].startswith("Deluge's seeding clock looks reset for 1 torrent:")) == 1 and "seeding clock looks reset for 1 torrent" in d.CLIENT_STATUS["Deluge"]["note"], [h["text"][:90] for h in a14["health"] if "clock" in h["text"]])
+check("seeding clock: About says it for Deluge once, as a warning with the count (the client's own line stays as it was)",
+      sum(1 for h in a14["health"] if h["level"] == "warn" and h["text"].startswith("Deluge's seeding clock looks reset for 1 torrent:")) == 1 and d.CLIENT_STATUS["Deluge"]["reset"] == 1 and "clock" not in d.CLIENT_STATUS["Deluge"]["note"], [h["text"][:90] for h in a14["health"] if "clock" in h["text"]])
 check("seeding clock: the rule is not changed by it: the row can go, waits and reads its numbers exactly as before",
       (r14["removable"], r14["fixable"], r14["bulk"], r14["wait"], d.seeding_done(r14["client"])) == (r13["removable"], r13["fixable"], r13["bulk"], r13["wait"], d.seeding_done(r13["client"])) and r14["client"]["seeding_days"] == r13["client"]["seeding_days"], (r13["wait"], r14["wait"]))
 check("seeding clock: Transmission's and qBittorrent's dates are read the same way", any("Transmission's seeding clock looks reset" in by14[P[k]]["plain"] for k in ("tr_pack1", "tr_pack2")) and "qBittorrent's seeding clock looks reset" in by14[P["look_dl"]]["plain"]

@@ -95,6 +95,7 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("holding bin moves a file before its record is saved", 'MOVING.add(row["id"]); c.commit()   # marked as ours', 'MOVING.add(row["id"])   # marked as ours'),
     ("holding bin lets a scan settle a move under way", 'MOVING.add(row["id"]); c.commit()   # marked as ours', 'c.commit(); MOVING.add(row["id"])   # marked as ours'),
     ("holding bin lets another run settle a move under way", 'if info is not None and info.get("app") == LOCK_APP and age <= LOCK_STALE_H * 3600: continue', 'if False: continue'),
+    ("holding bin leaves empty folders after a move it undid", 'if res == "undone": tidy_holding(os.path.dirname(dest))', 'if False: tidy_holding(os.path.dirname(dest))'),
     ("holding bin settles a finished move a second time", 'if not now_ or now_["state"] != "moving": continue', 'if not now_: continue'),
     ("holding bin forgets a move cut short by a crash", "for r in c.execute(\"SELECT * FROM held WHERE state='moving'\").fetchall():", "for r in []:"),
     ("relink leaves the download's name missing for a moment", 'os.link(path, dest); os.link(link_to, relink_tmp(path, hid)); os.rename(relink_tmp(path, hid), path)', 'os.rename(path, dest); os.link(link_to, path)'),
