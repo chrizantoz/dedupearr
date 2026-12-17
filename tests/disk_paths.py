@@ -30,8 +30,7 @@ RECORD_SQL = re.compile(r"\bFROM (file|verdict|held)\b")
 UNRECORDED = {"ask_clients_now", "ask_each", "read_arr_clients"}   # what the download clients and the arrs say right now: never the scan's record
 PURE = {"os.path.join", "os.path.dirname", "os.path.basename", "os.path.normpath", "os.path.splitext", "os.path.relpath", "os.path.abspath", "os.environ.get", "os.getpid", "os.fdopen", "os.sep"}
 ALLOW = {("path_check", "os.path.isdir"): "a folder a client names, asked only after it is checked to be inside SCAN_ROOTS; read-only, and no fix changes a folder"}
-KNOWN = {("remove_fix", "os.path.exists"): "found by #31: the other files of a torrent, as the client names them right now, are looked at on the disk (exists, size) before remove_pack looks them up in the verdicts",
-         ("remove_fix", "os.path.getsize"): "the same line"}
+KNOWN = {}   # #31's one finding (remove_fix looked at a torrent's other files on the disk before the record) is fixed; the guard enforces it
 
 def dotted(f):
     if isinstance(f, ast.Name): return f.id
@@ -158,7 +157,7 @@ TMP = tempfile.mkdtemp(prefix="dedupearr-diskpaths-"); DATA = os.path.join(TMP, 
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the fake disk goes when the test ends, pass or fail (#36)
 import fake_disk, mock_clients  # noqa: E402
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
-now = time.time(); P = fake_disk.build(DATA, now); P.update(mock_clients.extra_files(DATA, fake_disk.blob)); srv = mock_clients.start(mock_clients.world_for(P, DATA), port)
+now = time.time(); P = fake_disk.build(DATA, now); P.update(mock_clients.extra_files(DATA, fake_disk.blob)); world = mock_clients.world_for(P, DATA); srv = mock_clients.start(world, port)
 os.environ.update(CONFIG_DIR=os.path.join(TMP, "config"), SCAN_ROOTS=DATA, MIN_SIZE_MB="1", HASH_BUDGET_MB="100", CLIENT_TIMEOUT="5", FIX_MODE="on", SEED_MIN_RATIO="1.0", SEED_MIN_DAYS="14", SEED_RULE="both", **mock_clients.env_for(f"http://127.0.0.1:{port}"))
 import dedupearr as d  # noqa: E402
 fake_disk.planted_times(d); d.scan(now=now); c = d.db()
@@ -213,4 +212,16 @@ for call in ((lambda: d.restore_held(c, hid["id"])) if hid else None, lambda: d.
     odd += [x for x in SEEN if not fair(x[1], rec)]
 check("runtime: the relink, the orphan, the old recycle-bin file, Put back and Delete all now all ran", codes == [200] * 5, codes)
 check("runtime: during them every path a disk helper got was from the record (or the holding bin, the lock folder, a relink's spare name, a folder above)", not odd, odd[:4])
+# #31's finding: a remove fix looked at a torrent's other files, as the client names them, on the disk before the record knew them
+scary = P["other_dl"]; T = next(t for t in world["deluge"] if t["id"] == "scary"); T0 = list(T["files"]); T["seeding_time"] = 20 * 86400; d.scan(now=now)   # past the seeding rule
+X = fake_disk.blob(os.path.join(os.path.dirname(scary), "Scary.Movie.2026.Bonus.mkv"), 2, "scary-bonus")   # on the disk, large, in no record
+T["files"] = T0 + [os.path.basename(X)]; SEEN.clear(); spying(True)
+try: code, obj = d.ui_fix(c, scary)
+finally: spying(False)
+check("runtime: a remove fix whose torrent also lists a video the scan never recorded is refused, and says the scan has no verdict for it", code == 409 and "no verdict" in obj.get("error", "") and os.path.exists(scary) and "_removed" not in world, (code, obj))
+check("runtime: ... and that file was never looked at on the disk (not even exists or its size)", not any(p == X for _, p in SEEN), [x for x in SEEN if x[1] == X][:3])
+N = os.path.join(os.path.dirname(scary), "Scary.Movie.2026.nfo"); T["files"] = T0 + [os.path.basename(N)]; world["_remove_fails"] = True; SEEN.clear(); spying(True)
+try: code, obj = d.ui_fix(c, scary)
+finally: spying(False); world.pop("_remove_fails"); T["files"] = T0
+check("runtime: a kind of file no scan records (.nfo) is passed over as before, without a look on the disk: the client is asked, refuses, the file goes back", code == 502 and "back in its place" in obj.get("error", "") and os.path.exists(scary) and not any(p == N for _, p in SEEN), (code, obj, [x for x in SEEN if x[1] == N][:3]))
 srv.shutdown(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

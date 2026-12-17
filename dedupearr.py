@@ -1722,7 +1722,9 @@ def remove_fix(c, v, steps, now=None, fresh=None):
         if any(holds_skipped(p) for p in mine): return 409, {"error": SAY_SKIP_TORRENT}   # #38: what the client says now, not last night
         if (sh := [p for p in mine if len({_hid(h) for h in fresh["holders"][p]}) > 1 or unseen_match(p, fresh["unseen_files"], fresh["unseen_dirs"])]):
             return 409, {"error": f"Another torrent may also hold {len(sh)} file{'s' if len(sh) != 1 else ''} of the torrent '{cur['name']}' (cross-seeding), so nothing was changed. Remove that one in its client first (keep its files)."}
-        others = [p for p in mine if p != path and os.path.exists(p) and os.path.getsize(p) >= MIN_SIZE_MB * 1024 * 1024]
+        known = {r["path"]: r["path"] for r in c.execute(f"SELECT path FROM verdict WHERE path IN ({','.join('?' * len(mine))})", mine)}   # #31: the scan's record first; the disk is asked only about a file it knows
+        unknown = [p for p in mine if p != path and p not in known and os.path.splitext(p)[1].lower() in VIDEO_EXT]   # a video the record does not know is never looked at: remove_pack refuses it (no verdict); a kind no scan records (.nfo) is passed over as before
+        others = [q for q in (known[p] for p in mine if p != path and p in known) if os.path.exists(q) and os.path.getsize(q) >= MIN_SIZE_MB * 1024 * 1024] + unknown
         torrent = cur
         if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)
     code, obj = hold_file(c, path, "remove", why, now)
