@@ -1,5 +1,5 @@
-"""The public demo (SANDBOX=1): the page knows it is the demo, the health says so, and writes are rate-limited per visitor.
-Run: python tests/sandbox_mode.py   Exit 1 on failure."""
+"""The public demo (SANDBOX=1): the page knows it is the demo, the health says so, and writes are rate-limited per visitor. Last, the playground is
+started the way sandbox/run.sh starts it, and must show every example of the fake disk (D9). Run: python tests/sandbox_mode.py   Exit 1 on failure."""
 import os, sys, json, time, tempfile, socket, urllib.request, urllib.error, atexit, shutil
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT); sys.path.insert(0, os.path.dirname(__file__))
 TMP = tempfile.mkdtemp(prefix="dedupearr-sbx-"); DATA = os.path.join(TMP, "data")
@@ -35,4 +35,35 @@ try: st3 = urllib.request.urlopen(req, timeout=10).status
 except urllib.error.HTTPError as e: st3 = e.code
 check("the demo too refuses a change that is not JSON from its own page", st3 == 415, st3)
 check("the page still says read-only (the demo changes nothing either)", state["read_only"] is True)
-srv.shutdown(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)
+srv.shutdown()
+# D9 (2026-12-16): the playground started the way sandbox/run.sh starts it: its own command and its own settings, with this checkout for /app and a
+# temp folder for /data. The app counts bin age and Plex's day of grace from when a file got to its place (#48, D7), and a fake disk built a second
+# ago got everywhere a second ago, so only a playground that believes the dates the fake disk planted still shows its old examples.
+import re, signal, subprocess  # noqa: E402
+run_sh = open(os.path.join(ROOT, "sandbox", "run.sh")).read(); free = []
+for _ in range(2): s_ = socket.socket(); s_.bind(("127.0.0.1", 0)); free.append(s_.getsockname()[1]); s_.close()
+mock_port, app_port = (str(x) for x in free); PG = os.path.join(TMP, "playground"); PG_DATA = os.path.join(PG, "data")
+cmd = re.search(r'sh -c "([^"]+)"', run_sh).group(1)
+cmd = re.sub(r"(?<=\s)/data\b", PG_DATA, cmd).replace("/app/", ROOT + "/").replace("python3 ", sys.executable + " ").replace("8765", mock_port)
+env = {k: v.strip('"').replace("8765", mock_port) for k, v in re.findall(r"-e (\w+)=(\S+)", run_sh) if "$" not in v}
+env.update({k: os.environ[k] for k in ("PATH", "HOME", "LANG", "LD_LIBRARY_PATH", "TMPDIR") if k in os.environ}, PYTHONUNBUFFERED="1", TZ="UTC", CONFIG_DIR=os.path.join(PG, "config"), SCAN_ROOTS=PG_DATA, PORT=app_port)
+os.makedirs(PG_DATA); os.makedirs(env["CONFIG_DIR"]); pg_log = os.path.join(PG, "log.txt")
+pg = subprocess.Popen(["sh", "-c", cmd], env=env, cwd=PG, stdout=subprocess.DEVNULL, stderr=open(pg_log, "w"), start_new_session=True)
+atexit.register(lambda: pg.poll() is None and os.killpg(pg.pid, signal.SIGTERM))   # the playground's own process group: its app and its fake clients
+pg_state = {}; deadline = time.time() + 90
+while time.time() < deadline and pg.poll() is None:
+    try: pg_state = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{app_port}/api/state", timeout=5).read())
+    except (OSError, ValueError): pg_state = {}
+    if (pg_state.get("last_run") or {}).get("note") == "ok": break
+    time.sleep(1)
+import mock_clients  # noqa: E402
+PP = fake_disk.paths(PG_DATA); PP.update(mock_clients.extra_files(PG_DATA, lambda path, *a: path)); pgc = {i["path"]: i["code"] for i in pg_state.get("items", [])}
+pc = lambda k: pgc.get(PP[k])
+check("the playground, started as sandbox/run.sh starts it, finished its first scan", (pg_state.get("last_run") or {}).get("note") == "ok" and pg_state.get("sandbox") is True, open(pg_log).read()[-300:] or pg_state.get("last_run"))
+check("the playground still has its old recycle-bin file (planted 61 days ago) next to the recent one", pc("bin_old") == "BIN_OLD" and pc("bin_new") == "BIN_RECENT", (pc("bin_old"), pc("bin_new")))
+check("the playground still has its Plex examples: an old unindexed film and a trailer past the day of grace, an hour-old episode within it, a folder Plex does not look in",
+      pc("px_unindexed") == pc("px_trailer") == "NOT_IN_PLEX" and pc("px_fresh") == "LIBRARY_ONLY" and pc("px_outside") == "NOT_IN_PLEX_FOLDER", [pc(k) for k in ("px_unindexed", "px_trailer", "px_fresh", "px_outside")])
+check("the playground shows every kind of row the fake disk and its fake clients plant", {"REAL_COPY", "LINKED_SEED", "DUPLICATE_COPY", "DUPLICATE_HEADER", "DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LIBRARY_ONLY", "LIBRARY_TWIN", "BIN_OLD", "BIN_RECENT", "OTHER",
+                                                                                         "NOT_IN_PLEX", "NOT_IN_PLEX_FOLDER", "SEEDING_ONLY", "DOWNLOADING", "AWAITING_IMPORT", "LEFTOVER", "ORPHAN"} <= set(pgc.values()), sorted(set(pgc.values())))
+if pg.poll() is None: os.killpg(pg.pid, signal.SIGTERM); pg.wait(10)
+bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

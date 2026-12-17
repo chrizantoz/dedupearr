@@ -64,7 +64,7 @@ python3 tests/fake_disk.py /tmp/dedupearr-fake
 CONFIG_DIR=/tmp/dedupearr-cfg SCAN_ROOTS=/tmp/dedupearr-fake MIN_SIZE_MB=1 python3 dedupearr.py --scan
 ```
 
-The fake disk holds one of every situation: a real hardlink, an identical second copy, a copy whose header was edited, an unmatched download, a lookalike, two recycle-bin files (one dated two months back, one two days back; both count as just arrived, because bin age counts from when a file got into the bin and these got there when the fake disk was built), two names inside the library, and an unsorted folder.
+The fake disk holds one of every situation: a real hardlink, an identical second copy, a copy whose header was edited, an unmatched download, a lookalike, two recycle-bin files (one dated two months back, one two days back; both count as just arrived, because bin age counts from when a file got into the bin and these got there when the fake disk was built; the playground believes the planted dates, so there the first one is old), two names inside the library, and an unsorted folder.
 
 ## How it works in three steps
 
