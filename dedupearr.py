@@ -1367,6 +1367,12 @@ def plan_fix(v):
 def record_action(c, mode, kind, path, detail, result, undo=None):
     c.execute("INSERT INTO action(ts,mode,kind,path,detail,result,undo) VALUES(?,?,?,?,?,?,?)", (time.time(), mode, kind, path, detail[:500], result[:500], json.dumps(undo) if undo else None)); c.commit()
 
+# #31: every helper a fix uses that touches the disk: stat, open, move, link, unlink, lock, delete. The fix, hold, relink, remove, Put back and
+# Delete all now requests hand each of them only a path that was first looked up in the scan's record (a file or verdict row, or the holding bin's
+# own held row) and taken from that row; tests/disk_paths.py walks every caller from those requests and fails otherwise, or when one is missing here
+DISK_HELPERS = ("os.stat", "os.lstat", "os.open", "open", "os.rename", "os.link", "os.remove", "os.rmdir", "os.mkdir", "os.makedirs", "os.listdir",
+                "os.path.exists", "os.path.lexists", "os.path.getsize", "os.path.isdir",
+                "lock_take", "lock_drop", "lock_holder", "_lock_marker", "_lock_read", "same_bytes", "tidy_holding")
 # ------------------------------------------------------------------- the lock shared with Auditarr (P3.5): one marker per file, in a folder both apps can see
 LOCK_DIR = _env("LOCK_DIR") or (SCAN_ROOTS[0].rstrip("/") + "/.fix-locks"); LOCK_STALE_H = float(_env("LOCK_STALE_H", "6") or 6); LOCK_APP = "Dedupearr"
 _LOCKS = {}; _LOCKS_GUARD = threading.Lock()   # marker -> how many times this app holds it right now
