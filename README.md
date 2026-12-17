@@ -74,7 +74,7 @@ The fake disk holds one of every situation: a real hardlink, an identical second
 
 ### What it runs on
 
-Inside the container: Python 3.12 and its standard library, nothing else. No database server, no framework. The test bots need Node 20 with `jsdom` and `playwright` (see `uibot/package.json`); none of that ships in the image.
+Inside the container: Python 3.15 and its standard library, nothing else. CI runs the tests on the same version, read from the `Dockerfile`. No database server, no framework. The test bots need Node 20 with `jsdom` and `playwright` (see `uibot/package.json`); none of that ships in the image.
 
 ## 🚀 Quick start (Docker)
 

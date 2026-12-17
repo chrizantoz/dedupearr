@@ -7,10 +7,13 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
+      - id: py
+        name: "Python: the version the image runs, read from the Dockerfile"
+        run: echo "version=$(awk 'toupper($1)=="FROM" && $2 ~ /^python:/ {split($2, a, /[:-]/); v=a[2]} END {print v}' Dockerfile)" >> "$GITHUB_OUTPUT"
       - uses: actions/setup-python@v7
-        with: { python-version: "3.12" }
-      - name: "code quality: compile, pyflakes, ruff"
-        run: python -m py_compile dedupearr.py tests/*.py && pip install -q pyflakes ruff && python -m pyflakes dedupearr.py tests/*.py && ruff check dedupearr.py tests
+        with: { python-version: "${{ steps.py.outputs.version }}", allow-prereleases: true }
+      - name: "code quality: same Python as the image, compile, pyflakes, ruff"
+        run: python tests/same_python.py && python -m py_compile dedupearr.py tests/*.py && pip install -q pyflakes ruff && python -m pyflakes dedupearr.py tests/*.py && ruff check dedupearr.py tests
       - name: "backend: plain language, verdicts on the fake disk, API contract (records the UI fixtures)"
         run: python tests/plain_language.py && python tests/verdicts.py && python tests/api.py && python tests/sandbox_mode.py && python tests/clients.py && python tests/fixes.py && python tests/digest.py && python tests/auditarr_link.py && python tests/auth.py && python tests/settings.py && python tests/scan_order.py && python tests/plex.py
       - name: "robustness: random disks, chaos, performance budget, one mutant a day"
