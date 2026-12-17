@@ -565,7 +565,7 @@ def read_arr_imports():
                 recs = r.get("records") or []
                 for rec in recs:
                     d = rec.get("data") or {}; dropped = map_client_path(d.get("droppedPath") or "")
-                    if dropped and dropped not in out: out[dropped] = {"app": app, "imported": d.get("importedPath") or "", "when": str(rec.get("date", ""))[:10], "title": rec.get("sourceTitle", "")}
+                    if dropped and dropped not in out: out[dropped] = {"app": app, "imported": d.get("importedPath") or "", "when": str(rec.get("date", ""))[:10], "title": rec.get("sourceTitle", ""), "did": str(rec.get("downloadId") or "")}
                     if isinstance(d.get("droppedPath"), str) and isinstance(d.get("importedPath"), str):   # P4.1: the first folder of each side, as the arr sees them
                         k = (_top(d["droppedPath"]), _top(d["importedPath"])); tops[k] = tops.get(k, 0) + 1
                 n += len(recs)
@@ -1112,6 +1112,25 @@ def judge(c, now, ctx=None):
             lib_by_size.setdefault(r["size"], []).append(r)
             k = title_key(r["path"])
             if k: lib_by_title.setdefault(k.rsplit(" ", 1)[0], []).append((k, r))
+    # P1.12: a download whose path and name match nothing can still be tied to its library file by what the arr wrote down when it imported it:
+    # the download id (the torrent's hash). Only when the arr leaves no doubt which file: the same file name as the one it imported, or a torrent
+    # of one file with one import. The match explains the row; whether the file can go is still the clients' answer, as for a name match.
+    by_did = {}; via = {}; dl_paths = {r["path"] for r in rows if r["kind"] == "download"}; held_n = {}
+    for dp, a in imports.items():
+        if a.get("did") and a.get("imported") and dp not in dl_paths: by_did.setdefault(a["did"].lower(), []).append((dp, a))   # an import whose own download path is on this scan belongs to that row
+    def arr_match(path, hs):
+        recs = [(h, dp, a) for h in hs for dp, a in by_did.get(str(h.get("id") or "").lower(), [])]
+        if not recs: return None
+        pick = [x for x in recs if os.path.basename(x[1]) == os.path.basename(path)]; named = bool(pick)
+        if not pick:
+            if not held_n:
+                for x in rows:
+                    for h in (client_holders(x["path"], clients) if x["kind"] == "download" else ()): held_n[_hid(h)] = held_n.get(_hid(h), 0) + 1
+            pick = [x for x in recs if held_n.get(_hid(x[0])) == 1]
+        if len({a["imported"] for _, _, a in pick}) != 1: return None   # two candidates, or none that is surely this file: no guess
+        a = pick[0][2]
+        if not (skipped_folder(a["imported"]) or os.path.exists(a["imported"])): return None   # the arr's record points at a file that is gone: it ties this download to nothing
+        return {**a, "via": "the same download id" + (" and file name" if named else "")}
     # 1. groups of names that share one inode
     for (dev, ino), members in groups.items():
         kinds = {m["kind"] for m in members}
@@ -1159,6 +1178,7 @@ def judge(c, now, ctx=None):
         hs = client_holders(r["path"], clients); ci = holding_longest(hs); ai = imports.get(r["path"])   # #44: every torrent on the file; the row names the one that keeps it longest
         unk = unknown_for(r["path"], ctx)   # #43: why nobody can say whether it is free, or [] when every client answered
         if any(m["path"] in atrash for m in groups.get((r["dev"], r["ino"]), [])): ev += "; the library copy it was linked to now sits in Auditarr's trash"
+        if not ai and code in ("DOWNLOAD_UNMATCHED", "LOOKALIKE") and hs and all(h.get("finished") for h in hs) and (ai := arr_match(r["path"], hs)): via[r["path"]] = ai
         if code in ("DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LOOKALIKE"):   # a lookalike is only a size coincidence: the client and the arr say what the file really is
             if ai and ai.get("imported") and (sf := skipped_folder(ai["imported"])):   # #38: imported into a skipped folder: that file is never looked at, so nothing is claimed about it
                 code, twin = "SKIPPED_LINK", ai["imported"]; tied[r["path"]] = {"how": "import"}
@@ -1180,6 +1200,7 @@ def judge(c, now, ctx=None):
             elif ci and code in ("DOWNLOAD_UNMATCHED", "LOOKALIKE") and any(a["url"] for a in ARRS.values()): code = "SEEDING_ONLY"; ev += "; no arr ever imported it"
             if code == "DOWNLOAD_UNMATCHED" and not (is_usenet(ci) and ci.get("finished")) and (xk := extra_kind(r["path"])):   # P1.12: not library material; a finished usenet job stays a decision (it holds space for nothing)
                 code = "EXTRA"; ev += f"; the name says it is {xk}, not something an arr imports"
+        if ai and ai.get("via"): ev += f"; matched through {ai['app'].capitalize()}'s import history ({ai['via']}), not by name or path"
         if hs: ev += "; " + " | ".join(client_text(h) for h in sorted(hs, key=lambda h: h is not ci)[:6]) + (f" (and {len(hs) - 6} more)" if len(hs) > 6 else "")
         elif not unk: ev += "; " + client_text(None)
         if unk: ev += f"; not known whether {'another' if hs else 'a'} download client holds it: " + "; ".join(w for w, _ in unk)
@@ -1216,7 +1237,7 @@ def judge(c, now, ctx=None):
     # write back, keeping first_seen
     seen = set(verdicts); merged = {r["path"]: dict(r) for r in c.execute("SELECT * FROM merged")}; mounts = _mounts()
     for path, (code, kind, size, wasted, twin, ev) in verdicts.items():
-        ci, rem, hs, unk = extra.get(path, (None, True, [], [])); cat = category_of(path, ctx, twin if code in TWIN_IS_EVIDENCE else None, ci, imports.get(path))
+        ci, rem, hs, unk = extra.get(path, (None, True, [], [])); cat = category_of(path, ctx, twin if code in TWIN_IS_EVIDENCE else None, ci, imports.get(path) or via.get(path))
         sp = merged.get(path) if code == "DUPLICATE_COPY" else None; sp = sp if sp and sp["twin"] == twin else None   # #49: a pair Dedupearr merged that is two files again
         if sp: ev += f"; Dedupearr merged this pair on {datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d} (one file, inode {sp['ino']}), and it is two files again"
         if path in tied and code in FIXABLE: ev += f"; {SKIP_TIED_EV[tied[path]['how']]}"
