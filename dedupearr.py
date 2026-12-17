@@ -1071,6 +1071,7 @@ def scan(c=None, now=None):
         c.commit(); SCANNING["phase"] = "asking the download clients and the arrs"
         ctx = gather_context(frozenset(r[0] for r in c.execute("SELECT path FROM file"))); SCANNING["phase"] = "judging"
         wasted = judge(c, now, ctx)
+        kv_set(c, "hidden_library", json.dumps(hidden_library(c)))   # #29: hidden folders judged as library, for About
         c.execute("INSERT INTO run(started,finished,files,bytes,wasted,note) VALUES(?,?,?,?,?,?)", (started, time.time(), n, total, wasted, "ok"))
         c.commit(); log(f"scan done: {n} files, {human(total)}, {human(wasted)} that can come back")
         return {"files": n, "bytes": total, "wasted": wasted}
@@ -1366,6 +1367,12 @@ def plan_fix(v):
 def record_action(c, mode, kind, path, detail, result, undo=None):
     c.execute("INSERT INTO action(ts,mode,kind,path,detail,result,undo) VALUES(?,?,?,?,?,?,?)", (time.time(), mode, kind, path, detail[:500], result[:500], json.dumps(undo) if undo else None)); c.commit()
 
+# #31: every helper a fix uses that touches the disk: stat, open, move, link, unlink, lock, delete. The fix, hold, relink, remove, Put back and
+# Delete all now requests hand each of them only a path that was first looked up in the scan's record (a file or verdict row, or the holding bin's
+# own held row) and taken from that row; tests/disk_paths.py walks every caller from those requests and fails otherwise, or when one is missing here
+DISK_HELPERS = ("os.stat", "os.lstat", "os.open", "open", "os.rename", "os.link", "os.remove", "os.rmdir", "os.mkdir", "os.makedirs", "os.listdir",
+                "os.path.exists", "os.path.lexists", "os.path.getsize", "os.path.isdir", "os.path.realpath",
+                "lock_take", "lock_drop", "lock_holder", "_lock_marker", "_lock_read", "same_bytes", "tidy_holding")
 # ------------------------------------------------------------------- the lock shared with Auditarr (P3.5): one marker per file, in a folder both apps can see
 LOCK_DIR = _env("LOCK_DIR") or (SCAN_ROOTS[0].rstrip("/") + "/.fix-locks"); LOCK_STALE_H = float(_env("LOCK_STALE_H", "6") or 6); LOCK_APP = "Dedupearr"
 _LOCKS = {}; _LOCKS_GUARD = threading.Lock()   # marker -> how many times this app holds it right now
@@ -1698,6 +1705,13 @@ def pack_rows(c, ci):
         r = dict(r); k = _j(r, "client"); hs = _j(r, "holders") or ([k] if k else [])   # #44: a file the torrent shares with another names only one of them on the row
         if isinstance(hs, list) and any(isinstance(h, dict) and _hid(h) == me for h in hs): out.append(r)
     return out
+def client_file(p):
+    """#31: a file a download client names that the scan's record does not know, checked the way path_check checks a client's folder before the disk
+    is asked anything about it: an absolute, normalised name inside the scanned folders, and resolved it is still that name below its scanned folder
+    (no link on the way out). -> the name, or None (then it is never looked at)."""
+    if not isinstance(p, str) or os.path.normpath(p) != p: return None
+    r = next((r for r in (x.rstrip("/") for x in SCAN_ROOTS) if r and p.startswith(r + "/")), None)
+    return p if r and os.path.realpath(p) == os.path.join(os.path.realpath(r), os.path.relpath(p, r)) else None
 def remove_fix(c, v, steps, now=None, fresh=None):
     """P3.2: a leftover or second copy whose seeding is done. The file goes to the holding bin first; then the client is told to forget the
     torrent (never its files); if the client refuses, the file goes straight back. Returns (code, obj)."""
@@ -1715,7 +1729,13 @@ def remove_fix(c, v, steps, now=None, fresh=None):
         if any(holds_skipped(p) for p in mine): return 409, {"error": SAY_SKIP_TORRENT}   # #38: what the client says now, not last night
         if (sh := [p for p in mine if len({_hid(h) for h in fresh["holders"][p]}) > 1 or unseen_match(p, fresh["unseen_files"], fresh["unseen_dirs"])]):
             return 409, {"error": f"Another torrent may also hold {len(sh)} file{'s' if len(sh) != 1 else ''} of the torrent '{cur['name']}' (cross-seeding), so nothing was changed. Remove that one in its client first (keep its files)."}
-        others = [p for p in mine if p != path and os.path.exists(p) and os.path.getsize(p) >= MIN_SIZE_MB * 1024 * 1024]
+        known = {r["path"]: r["path"] for r in c.execute(f"SELECT path FROM verdict WHERE path IN ({','.join('?' * len(mine))})", mine)}   # #31: the scan's record first
+        others = []
+        for p in mine:   # a file the record does not know (a sample, an .nfo, a .rar) is checked by client_file before the disk is asked its size
+            if p == path: continue
+            q = known[p] if p in known else client_file(p)
+            if q is None: return 409, {"error": f"The torrent '{cur['name']}' also lists a file outside the scanned folders or reached through a link, so it was not looked at and nothing was changed."}
+            if os.path.exists(q) and os.path.getsize(q) >= MIN_SIZE_MB * 1024 * 1024: others.append(q)
         torrent = cur
         if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)
     code, obj = hold_file(c, path, "remove", why, now)
@@ -2005,7 +2025,7 @@ def about(c):
                          "SEED_MIN_RATIO": SEED_MIN_RATIO, "SEED_MIN_DAYS": SEED_MIN_DAYS, "SEED_RULE": SEED_RULE, "SKIP_DIRS": SKIP_DIRS, "CLIENT_PATH_MAP": CLIENT_PATH_MAP, "PLEX_PATH_MAP": PLEX_PATH_MAP, "FIX_MODE": FIX_MODE, "HOLDING_DIR": HOLDING_DIR, "HOLD_DAYS": HOLD_DAYS,
                          "connections": {**{a: (c["url"] or "not set") for a, c in ARRS.items()}, **{n: (c["url"] or "not set") for n, c in CLIENTS.items()}, "Auditarr": AUDITARR_URL or "not set", "Plex": PLEX_URL or "not set"}},
             "runs": [dict(r) for r in c.execute("SELECT * FROM run ORDER BY id DESC LIMIT 30")], "log": LOG[-60:], "errors": errors_recent()[-30:],
-            "links": {"source": "https://github.com/chrizantoz/dedupearr", "auditarr": "https://github.com/chrizantoz/auditarr"}}
+            "links": {"source": "https://github.com/chrizantoz/dedupearr", "auditarr": "https://github.com/chrizantoz/auditarr"}, "hidden_library": hidden_info(c)}
 
 # ------------------------------------------------------------------------------------------------------------------- the morning message (P2.6)
 # One message a day, after the nightly scan: what needs you, how much space can come back, what was moved since yesterday, what waits in the holding bin.
@@ -2450,6 +2470,31 @@ def skip_info(c):
     entries of the container's SKIP_DIRS that could not be used. Never hidden: a skip nobody sees would look like files that vanished."""
     raw, src = setting("SKIP_DIRS"); n = {r["folder"]: r["n"] for r in c.execute("SELECT folder, COUNT(*) AS n FROM skipped_row GROUP BY folder")}
     return {"folders": [{"path": f, "note": skip_note(f), "rows": n.get(f, 0)} for f in SKIP_DIRS], "locked": group_locked("SKIP_DIRS"), "source": src, "left_out": parse_skip(raw)[1]}
+def hidden_library(c):
+    """#29: the hidden folders (a name that starts with a dot) that the scan judged as library, each top-most one once, with its files and size
+    (a file with two names in it counted once). Such a folder is usually another app's bin or cache: Auditarr's trash went unnoticed this way.
+    A folder named in LIBRARY_DIRS, or one above it, was chosen on purpose; a skipped folder is never walked, so nothing in it is here."""
+    roots = scan_roots(); chosen = [os.path.normpath(x) for x in LIBRARY_DIRS]; out = {}; seen = set()
+    for r in c.execute("SELECT path, dev, ino, size FROM file WHERE kind='library'"):
+        root = next((x for x in roots if inside(r["path"], x)), "")
+        if not root: continue
+        d = root
+        for part in os.path.relpath(r["path"], root).split("/")[:-1]:
+            d = os.path.join(d, part)
+            if part.startswith(".") and not any(inside(x, d) for x in chosen): break
+        else: continue
+        f = out.setdefault(d, {"path": d, "files": 0, "bytes": 0}); f["files"] += 1
+        if (d, r["dev"], r["ino"]) not in seen: seen.add((d, r["dev"], r["ino"])); f["bytes"] += r["size"]
+    return [dict(f, size_h=human(f["bytes"])) for f in sorted(out.values(), key=lambda f: (-f["bytes"], f["path"]))]
+def hidden_info(c):
+    """#29: for About: the hidden folders the last scan judged as library, without those skipped since, and one plain sentence about them."""
+    try: found = json.loads(kv_get(c, "hidden_library") or "[]")
+    except ValueError: found = []
+    folders = [f for f in found if isinstance(f, dict) and not skipped_folder(str(f.get("path") or ""))]; locked = group_locked("SKIP_DIRS"); n = len(folders)
+    text = (f"{'These hidden folders were' if n != 1 else 'This hidden folder was'} treated as part of your library: " + "; ".join(f"{f['path']} ({_files(f['files'])}, {f['size_h']})" for f in folders)
+            + f". {'They are' if n != 1 else 'It is'} often another app's bin or cache. If {'one' if n != 1 else 'it'} should not count, "
+            + ("add it to the folders to skip on the container." if locked else "skip it.")) if n else ""
+    return {"folders": folders, "locked": locked, "text": text}
 def skip_refusal(path, twin=None):
     """#38: why a fix may not touch this file (or the file it would be linked to), or ''. Asked by name, before any lock or look at the disk."""
     if skipped_folder(path): return SAY_SKIP_FIX
@@ -2588,7 +2633,7 @@ def setup_view(c):
     st = client_status(); conns = []
     for g, names in CONN_GROUPS.items():
         u, src = setting(names[0])
-        if g in CLIENTS and not u and (a := next((a for a in ACTIVE.values() if a["kind"] == g and a.get("url")), None)): u, src = a["url"], "arr"
+        if g in CLIENTS and not u and (a := next((a for a in remembered_clients().values() if a["kind"] == g and a.get("url")), None)): u, src = a["url"], "arr"   # #22: also after a restart
         known = plex_status() if g == "Plex" else auditarr_status() if g == "Auditarr" else _status_for(st, g, u) if g in CLIENTS else st.get(g) or st.get(g.capitalize()) or {}   # Plex and Auditarr keep their own status, not among the download clients (#37)
         conns.append({"name": g, "kind": "arr" if g.lower() in ARRS else "auditarr" if g == "Auditarr" else "plex" if g == "Plex" else "usenet" if g in USENET else "torrent", "fields": names, "url": u, "source": src, "locked": group_locked(names[0]),
                       "status": ("ok" if known.get("ok") else "warn") if known else "", "note": str(known.get("note") or "")[:200]})

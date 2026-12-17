@@ -2,6 +2,13 @@
 
 All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 
+## v0.4.0 — 2026-12-17
+- Fix (#22): after a restart, the Setup tab said a download client found through an arr (for example rTorrent) was not connected, although the rest of the page used it. Setup now reads the clients the app remembers.
+- New (#29): About lists hidden folders (a name starting with a dot) that the scan counted as library, with files and size, and a Skip button for each. Such a folder is usually another app's bin or cache. Nothing shows when there are none.
+- Tests (#22): a restart bot records every tab, restarts the app on the same config while the mocks stay up, and checks the page says the same without a new scan; a move cut short by a restart ends up in the holding bin and Put back returns it.
+- Fix (#31): removing a torrent looked at its other files on the disk before checking them against the scan. A file the scan does not know is now first checked to be inside the scanned folders with no link leading out; otherwise nothing is looked at and nothing is changed. Samples and large unknown files behave as before.
+- Tests (#31): one list of the helpers that touch the disk (`DISK_HELPERS`), and a check that every fix, hold, Put back and delete request hands them only a path first looked up in the scan's record.
+
 ## v0.3.0 — 2026-12-16
 
 The first release. It covers everything since phase 1: Dedupearr asks the arrs and the download clients, and fixes safely (holding bin with undo, relink, removal through the client).

@@ -6,7 +6,7 @@ Two housekeeping rules: a test that makes a temporary folder removes it (#36), a
 Run: python3 uibot/lint_checks.py   Exit 1 on findings."""
 import ast, glob, os, re, sys
 HERE = os.path.dirname(os.path.abspath(__file__)); bad = []
-for name in ("ui_bot.js", "browser_bot.js"):
+for name in ("ui_bot.js", "browser_bot.js", "restart_bot.js"):
     for i, line in enumerate(open(os.path.join(HERE, name), encoding="utf-8"), 1):
         if "check(" not in line or "// fixed:" in line: continue
         for m in re.finditer(r"(\w+(?:\.(?:length|size|count))?)\s*(>=|>|===|==)\s*(\d+)\b(?!\s*\))", line):
