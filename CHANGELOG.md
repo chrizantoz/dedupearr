@@ -2,10 +2,11 @@
 
 All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 
-## Unreleased — phase 2, ask the apps; phase 3 begins (2026-11-12)
+## v0.3.0 — 2026-12-16
 
 The first release. It covers everything since phase 1: Dedupearr asks the arrs and the download clients, and fixes safely (holding bin with undo, relink, removal through the client).
 
+- Docs (#62, #63, #64): the README, landing page and SECURITY no longer say no code path changes a file, which was true in phase 1 but not since phase 3. They now say a file changes only when someone presses a fix with `FIX_MODE=on`. The Unraid template matches the app: `SEED_RULE` starts at `auto`, every setting the app reads is listed (`SKIP_DIRS` too), the time zone is a neutral example, and support links to Dedupearr's own Discussions. About shows phase 3. A new test keeps the docs, the template and the phase in step with the code.
 - New (#38): skip a whole folder the scan should leave alone, such as home videos kept out of Plex on purpose. Press **Skip this folder** on a row about a whole folder, or set `SKIP_DIRS` on the container. Its rows leave the list at once, and **Undo** brings back exactly those rows. Nothing in a skipped folder is ever moved, linked or removed. A download whose other name may be in a skipped folder shows as **Tied to a skipped folder**, never as free to remove. The skip list is always shown in Setup and About.
 - Fixed (#65): two download clients of the same kind (two qBittorrents, or two Deluges) were treated as one. The second was never asked, so a file it was still seeding could look free. Each client is now known by its kind and address. Every one is asked at the scan and again right before a fix, and a torrent is removed only from the client that holds it.
 - Fixed (#57): Plex's day of grace counted from the file's own date, so an old file imported today was called "Plex does not show it" at once. It now counts from when the file arrived.

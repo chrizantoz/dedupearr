@@ -25,13 +25,13 @@ Fixed, in the `latest` image (each with a test that would have caught it):
 
 Next, in order:
 - 🟡 **D1** First release: `v0.3.0` (phase 3, so `v0.3.x` by the version rule in docs/RELEASING.md), cut as a pre-release; a full release follows after clean nights.
-- 🔴 **D2** Refresh the Unraid template: the `SEED_RULE` default, missing variables, the support link and the time-zone default are out of date.
+- 🟢 **D2** (#63) The Unraid template matches the app: `SEED_RULE` default, every variable, the support link, a neutral time zone (#66).
 - 🟢 **D3** (#59) CI tests on the same Python as the image, read from the Dockerfile (#60).
 - 🟢 **D4** (#38) Skip a whole folder that is kept out of Plex on purpose: `SKIP_DIRS` and a **Skip this folder** button (#69).
 - 🟢 **D5** (#65) Two enabled instances of the same client kind are told apart, and each is asked before every fix (#67).
 - 🔴 **D6** A file several torrents share (cross-seeding) can be removed through all of them in one go; today the row explains how to do it in the clients.
 - 🟢 **D7** (#57) The Plex grace period counts from when the file arrived, like the recycle bin (#60).
-- 🔴 **D8** The landing page and README still say no code path changes a file; true for phase 1, not since phase 3.
+- 🟢 **D8** (#62) The landing page, README and SECURITY say when a file changes (a fix pressed with `FIX_MODE=on`), not that none ever does (#66).
 - 🟢 **D9** (#58) The playground has its "old recycle-bin file" example again (#60).
 - 🟢 **D10** (#55) The staged update fails any new kind of verdict with 5 or more rows, so a release that adds a kind on purpose is always held back (2026-12-17: the new **Still downloading** verdict, correct, held a release until someone checked the rows by hand). Done in #61: a release names the kinds it adds (`NEW_KINDS`), and only those pass, for that image only.
 - 🟢 **D11** Ship the server's update script in the repo, as Auditarr does (`docs/auditarr-deploy.sh`): stage and promote the exact image id that was pulled (a demo refresh pulling `:latest` mid-staging must not put an unstaged build live; same race as auditarr #106) and record a rollback target. Done in #61 (`docs/dedupearr-deploy.sh`); #68 makes staging's database copy inside the running container.
