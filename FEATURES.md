@@ -1,6 +1,6 @@
 # 💾 Dedupearr — what it does
 
-Dedupearr is a nightly storage-truth bot for a **Sonarr / Radarr / torrent-client** library. Each night it walks every video file in the library and the download folder, works out what each file *is*, and explains it in one sentence with the evidence. Phase 1 is read-only.
+Dedupearr is a nightly storage-truth bot for a **Sonarr / Radarr / torrent-client** library. Each night it walks every video file in the library and the download folder, works out what each file *is*, and explains it in one sentence with the evidence. Out of the box every fix is a dry run that only shows its steps; with `FIX_MODE=on` the fix buttons change files, and a moved file waits in a holding bin for 14 days.
 
 ### 📖 A few words you'll see
 
@@ -25,7 +25,7 @@ The left column is the internal code (handy when searching the code or the API);
 | DUPLICATE_COPY, merged before | a pair Dedupearr relinked that is two files again (something copies files between disks); the row says when it was merged, About counts them, and it is left out of "can go right now", the morning message's figure and bulk; its own button still works | the file's size |
 | DUPLICATE_HEADER | same, except the first megabyte: a tag or title was edited in place on one copy; never to be relinked | the file's size |
 | LOOKALIKE | same size as a library file, different content | 0 |
-| DOWNLOAD_UNMATCHED | no library file has the same content; phase 2 asks the client whether it is a leftover, an orphan or still seeding | the file's size, counted as "to decide" |
+| DOWNLOAD_UNMATCHED | no library file has the same content, and no download client or arr has said yet whether it is a leftover, an orphan or still seeding | the file's size, counted as "to decide" |
 | DOWNLOAD_OTHER_RELEASE | no identical file, but the library holds a different release of the same title (matched on title and year, or title and episode): most likely a leftover from an upgrade | the file's size, counted as "to decide" |
 | LEFTOVER | an arr's history says this download was imported, and the library file it became has since been replaced or rewritten | the file's size |
 | ORPHAN | no download client knows the file and no arr imported it; nothing holds it | the file's size |
@@ -59,7 +59,7 @@ With Plex's address and token set (`PLEX_URL`, `PLEX_TOKEN`, or the Plex block o
 - **Space**: one bar for the share (library · waste · to decide · other · free) a table of every verdict with count and space, and a table per kind of media (files, need a decision, wasted).
 - **Setup** (P4.1): the shared-mount test ("Can a library file and a download be one file?", from Dedupearr's own mounts and each arr's import folders, with the one-line change when the answer is no), one block per arr and download client with address, user, password or key (never sent back), source, last answer, **Save** and **Test**, and what the arrs list on their Download Clients page.
 - **Settings** (P1.7): the rules (recycle-bin days, seeding ratio, days and rule, smallest file, scan time, library/download/recycle folders and folder names), saved in the config folder's database; a value set on the container wins and is locked; fixes, scanned folders and holding days stay container-only.
-- **About**: health (last scan, errors in the last 24 hours, read-only reminder), settings in force, scan history with durations, recent errors, log.
+- **About**: health (last scan, errors in the last 24 hours, whether fixes are off, a dry run or on), settings in force, scan history with durations, recent errors, log.
 
 ## 🔘 The buttons
 
@@ -70,8 +70,11 @@ With Plex's address and token set (`PLEX_URL`, `PLEX_TOKEN`, or the Plex block o
 | evidence | under every sentence | shows the inodes, link counts, sizes, checksum result and the other file's path |
 | Preview fix | a fixable row | shows the exact steps (relink / remove through the client / holding bin / empty an old bin) and the space freed; a dry run by default (`FIX_MODE=dryrun`), logged in `/api/actions` |
 | Delete all now | Actions tab, above the holding bin | deletes every file in the holding bin for good, without waiting for its days; asks twice and says it cannot be undone; a file that changed inside the bin is left alone |
-
-Phase 3 adds: Relink, Remove old torrent, Empty bin, Move to holding bin, Undo, Apply to all with this cause.
+| Make them one file | an identical second copy, with `FIX_MODE=on` | compares the two byte for byte, then makes the download a hardlink of the library file; the replaced copy waits in the holding bin |
+| Remove torrent, move to holding bin | a leftover or second copy whose torrent is past your seeding rule, with `FIX_MODE=on` | removes the torrent through its client (files kept) and moves the files to the holding bin; a torrent with several files goes as a whole |
+| Move to holding bin | a fixable row with no torrent to remove, such as an orphan or an old recycle-bin file, with `FIX_MODE=on` | moves the file to the holding bin |
+| Move all shown to the holding bin | above the list, with `FIX_MODE=on` and two or more plain moves shown | moves each one through the same checks as its own button |
+| Put back | Actions tab, each held file | moves a held file back to its old place for `HOLD_DAYS` days |
 
 ## 🌙 What runs by itself
 

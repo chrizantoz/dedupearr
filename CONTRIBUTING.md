@@ -5,7 +5,7 @@ Thanks for looking under the hood. Dedupearr is small on purpose: one Python fil
 ## 🧭 The three rules
 
 1. **A verdict needs evidence.** A hardlink is a shared inode across the library and the download folder. "Stored twice" needs identical content, confirmed by checksum. Same size with different content is "Looks alike", never waste. If you add a verdict, add the rule that proves it and a fuzz invariant that checks it.
-2. **Nothing is changed without a dry run and an undo.** Phase 1 changes nothing at all. When fixes arrive (phase 3) every one runs as a dry run first, moves files to a holding bin instead of deleting, and can be undone for 14 days. A pair whose header differs is never relinked.
+2. **Nothing is changed without a dry run and an undo.** Every fix shows its steps as a dry run first (`FIX_MODE=dryrun` is the default), runs only when someone presses its button with `FIX_MODE=on`, moves files to a holding bin instead of deleting them, and can be undone for 14 days. A pair whose header differs is never relinked.
 3. **Plain language first.** Every verdict gets a name a non-technical person understands, every file one sentence that says what it is and what would change, every button a verb. Codes and paths stay under *evidence*.
 
 ## 🗂️ Where things live

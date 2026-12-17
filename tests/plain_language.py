@@ -16,7 +16,7 @@ for code, label in d.LABEL.items():
     check(f"{code}: no raw path in the sentence", "/data/" not in s and ".mkv" not in s, s)
     check(f"{code}: label is short title case words", 2 <= len(label) <= 28 and label[0].isupper(), label)
 check("waste sentences say how much", "4.2 GB" in d.sentence({"code": "DUPLICATE_COPY", "size": 4_200_000_000, "twin": None}) and "4.2 GB" in d.sentence({"code": "BIN_OLD", "size": 4_200_000_000}))
-check("the unmatched sentence says who decides next", "phase 2" in d.sentence({"code": "DOWNLOAD_UNMATCHED", "size": 1, "twin": None}))
+check("the unmatched sentence says who decides next", "Connect Sonarr or Radarr on the Setup tab" in d.sentence({"code": "DOWNLOAD_UNMATCHED", "size": 1, "twin": None}))
 for st, want in (("failed", "marked it failed"), ("finished", "finished it"), ("deleted/manual", "lists it as deleted, manual")):   # a finished usenet job nobody imported (seen on a real server 2026-11-12)
     s = d.sentence({"code": "DOWNLOAD_UNMATCHED", "size": 11_300_000_000, "twin": None, "client": {"client": "NZBGet", "state": st, "finished": True}})
     check(f"usenet job NZBGet {st}: says so, says usenet does not seed, never says seeding or torrent, ends with a full stop", want in s and "does not seed" in s and "11.3 GB" in s and "seeding it" not in s and "torrent" not in s and s.endswith(".") and not CODE.search(s), s)

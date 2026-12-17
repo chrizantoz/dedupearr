@@ -1,17 +1,17 @@
 # Installing Dedupearr (first time)
 
-You need: a machine that runs Docker (Unraid, a NAS, a Linux box) and the share where your arr apps and your torrent client keep their files. Nothing else is connected in phase 1. Two minutes.
+You need: a machine that runs Docker (Unraid, a NAS, a Linux box) and the share where your arr apps and your torrent client keep their files. Connecting Sonarr, Radarr and your download clients is optional. Two minutes.
 
 ## The one thing to get right: one mount for library and downloads
 
-Dedupearr tells a hardlink from a copy by looking at the files themselves, so it must see your library **and** your download folder through **one** mount. On most setups that is one share such as `/mnt/user/media` (Unraid) or `/srv/data` (Linux) that holds `media/` and `torrents/` side by side; mount that share at `/data` inside the container, read-only.
+Dedupearr tells a hardlink from a copy by looking at the files themselves, so it must see your library **and** your download folder through **one** mount. On most setups that is one share such as `/mnt/user/media` (Unraid) or `/srv/data` (Linux) that holds `media/` and `torrents/` side by side; mount that share at `/data` inside the container. Read-only is enough to look. The fixes (`FIX_MODE=on`) need it read-write.
 
 If your library and your downloads live on two different shares, hardlinks between them cannot exist, so every import is a copy. Dedupearr will show that as "Stored twice" on every file. After the first scan the **Setup** tab runs the shared-mount test for you: it says whether a library file and a download can be one file, from Dedupearr's own mounts and from each arr's import history, and gives the one-line change when they cannot. The fix is in the arr guides: one share, two folders ([TRaSH Guides: hardlinks](https://trash-guides.info/File-and-Folder-Structure/Hardlinks-and-Instant-Moves/)).
 
 ## Unraid
 
-1. **Apps** tab → search *Dedupearr* → Install (the template lives in [chrizantoz/unraid-templates](https://github.com/chrizantoz/unraid-templates), the same feed as Auditarr). If it has not shown up on your server yet: Docker tab → **Add Container** → paste the template URL `https://raw.githubusercontent.com/chrizantoz/unraid-templates/main/dedupearr.xml`.
-2. Set **TZ**, check the **Data** path (the share that holds both library and downloads, read-only), and fill in what you have: Sonarr/Radarr address and key, your download client, your seeding rule. Leave the rest.
+1. **Apps** tab → search *Dedupearr* → Install (the template lives in [chrizantoz/unraid-templates](https://github.com/chrizantoz/unraid-templates), the same feed as Auditarr). Not in your Apps tab yet? The feed refreshes within a few hours. Meanwhile, add `https://github.com/chrizantoz/unraid-templates` under Docker → **Template Repositories**. The template is also kept in this repository: `docs/unraid-template.xml`.
+2. Set **TZ**, check the **Data** path (the share that holds both library and downloads; read-only, or read-write if you will switch fixes on), and fill in what you have: Sonarr/Radarr address and key, your download client, your seeding rule. Leave the rest.
 3. Apply, then open the Web UI (port 3092). The first scan starts on its own; 15,000 files take under a minute.
 4. Read the sentence at the top of **Files**: it says how big your library is and how much is wasted.
 
@@ -30,7 +30,7 @@ Open `http://<host>:3092`.
 
 ## Running next to Auditarr
 
-Both apps read the same share and do not interfere in phase 1. When Dedupearr's fixes arrive (phase 3) the two apps coordinate: Dedupearr reads Auditarr's actions log, treats Auditarr's trash folder as a recycle bin, and never relinks a file whose header Auditarr edited. Give Dedupearr its own port (3092), its own config folder and a scan time an hour away from Auditarr's run.
+Both apps read the same share, and they coordinate. With `AUDITARR_URL` set, Dedupearr reads Auditarr's list of the files it changed and where its trash is. It leaves Auditarr's trash folder alone and does not count it as library. It never relinks a pair whose header differs, which is what Auditarr's language fixes leave behind. Before either app changes a file it takes a lock on it in a shared folder (`LOCK_DIR`, `.fix-locks` by default), so the two never change one file at the same moment; both must see the same folder. Give Dedupearr its own port (3092), its own config folder and a scan time an hour away from Auditarr's run.
 
 ## Connecting Plex (optional)
 
@@ -55,6 +55,6 @@ Leave `PLEX_URL` empty and nothing about Plex appears anywhere. Dedupearr only r
 - The **Files** tab opens on *Needs a decision*: second copies, downloads with no match, old recycle-bin files and unsorted folders. Everything that is fine is one filter away.
 - Each row has one plain sentence and an **evidence** link that shows the inodes, link counts, sizes and checksums behind it.
 - Connect Sonarr and Radarr on the **Setup** tab if you did not set them on the container: Dedupearr then finds their download clients by itself; type the clients' passwords there and press **Test**.
-- Phase 1 had no fix buttons. *Ignore* hides a row you have decided about. Act on the rest by hand if you want to; when phase 3 arrives, every fix runs as a dry run first and can be undone for 14 days.
+- *Ignore* hides a row you have decided about. A row that can be fixed has **Preview fix**: out of the box it only shows the steps. Set `FIX_MODE=on` (and a read-write mount) and the button makes the change; a moved file waits in the holding bin, and **Put back** works for 14 days.
 
 The full tour of the page is in [USER-GUIDE.md](USER-GUIDE.md).

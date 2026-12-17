@@ -25,7 +25,7 @@ It is deliberately small: one Python file, one HTML page, a local SQLite file fo
 | 1 · Scan and tell | Disk scan (inode, link count, size, checksum), verdicts, Files and Space pages, nightly scan | done |
 | 2 · Ask the apps | Deluge, NZBGet, qBittorrent, rTorrent, Transmission, SABnzbd (found through the arrs' own settings) and the arrs' import history: a download becomes *leftover*, *orphan* or *seeding only*, with your seeding rule saying what can go now. A morning message for your phone. Living next to Auditarr: rows say what Auditarr changed, and its trash is left alone | done (a Plex reader to come) |
 | 3 · Fix safely | Relink an identical copy, remove a finished torrent through the client (a whole season pack at once), move orphans and old bin files: dry run first, holding bin, 14-day undo, a lock shared with Auditarr | **built and live**; the 30-night gate is running |
-| 4 · Easy to install | Setup wizard with the shared-mount test, Unraid cache/array awareness, Unraid Apps listing | next (the public demo and the Unraid template already exist) |
+| 4 · Easy to install | Setup wizard with the shared-mount test, Unraid cache/array awareness, Unraid Apps listing | next (the public demo, the Setup tab with the shared-mount test, the Unraid template and the Apps listing already exist) |
 
 ## 🖼️ Screenshots
 
@@ -45,11 +45,11 @@ The page follows your system theme; a light version is one setting away.
 
 <picture><source media="(prefers-color-scheme: dark)" srcset="docs/how-it-works-dark.svg"><img src="docs/how-it-works.svg" alt="Every night Dedupearr reads the disk (inode, link count, size, checksum), groups the names that share one file, compares the rest, and gives each file one verdict with its evidence: real copy, stored twice, download without a match, old recycle-bin file." width="100%"></picture>
 
-Every night it records every video file's inode, link count and size. Names that share one inode are one file, so a library file and its seeding torrent that are hardlinked cost nothing and are marked **Real copy**. A download that has the same size as a library file is compared by checksum: identical means **Stored twice**, identical except the first megabyte means **Stored twice, header differs** (a language tag was edited on one copy), different means **Looks alike**. A download nothing matches is a **Download without a match** until phase 2 asks the torrent client about it. Recycle-bin files past your rule are **Old recycle-bin files**. Every verdict comes with one plain sentence and one line of evidence.
+Every night it records every video file's inode, link count and size. Names that share one inode are one file, so a library file and its seeding torrent that are hardlinked cost nothing and are marked **Real copy**. A download that has the same size as a library file is compared by checksum: identical means **Stored twice**, identical except the first megabyte means **Stored twice, header differs** (a language tag was edited on one copy), different means **Looks alike**. A download nothing matches is a **Download without a match** until the download clients and the arrs say what it is: a **Leftover from an upgrade**, an **Orphan** or **Seeding only**. Recycle-bin files past your rule are **Old recycle-bin files**. Every verdict comes with one plain sentence and one line of evidence.
 
 ## 🧰 What you'll need
 
-- Sonarr and/or Radarr with a torrent client, writing to a folder Dedupearr can read. Nothing is connected in phase 1; it only reads the disk.
+- Sonarr and/or Radarr with a torrent client, writing to a folder Dedupearr can see. Connecting them is optional; without them Dedupearr judges from the disk alone.
 - Your library **and** your download folder visible through **one mount** (`/data` below), the way the arr guides set it up. If they are two mounts, a hardlink between them cannot exist and Dedupearr cannot see that two names are one file.
 - About two minutes to fill in the `docker run` command below.
 
@@ -74,26 +74,26 @@ The fake disk holds one of every situation: a real hardlink, an identical second
 
 ### What it runs on
 
-Inside the container: Python 3.15 and its standard library, nothing else. CI runs the tests on the same version, read from the `Dockerfile`. No database server, no framework. The test bots need Node 20 with `jsdom` and `playwright` (see `uibot/package.json`); none of that ships in the image.
+Inside the container: Python 3.15 and its standard library, nothing else. CI runs the tests on the same version, read from the `Dockerfile`. No database server, no framework. The test bots need Node (CI uses 24) with `jsdom` and `playwright` (see `uibot/package.json`); none of that ships in the image.
 
 ## 🚀 Quick start (Docker)
 
 ```bash
 docker run -d --name dedupearr --restart unless-stopped -p 3092:3092 \
-  -e TZ=America/Winnipeg -v /path/to/appdata/dedupearr:/config -v /path/to/media:/data:ro \
+  -e TZ=America/New_York -v /path/to/appdata/dedupearr:/config -v /path/to/media:/data:ro \
   ghcr.io/chrizantoz/dedupearr:latest
 ```
 
 Open `http://host:3092`. The first scan starts on its own; after that it runs every night at `SCAN_TIME` (04:30 by default).
 
-Step-by-step for Unraid and docker compose: [docs/INSTALL.md](docs/INSTALL.md). A compose file is in [docs/docker-compose.yml](docs/docker-compose.yml), an Unraid template in [docs/unraid-template.xml](docs/unraid-template.xml).
+🟧 **On Unraid:** open the **Apps** tab, search **Dedupearr** and press **Install**. Step-by-step for Unraid and docker compose: [docs/INSTALL.md](docs/INSTALL.md). A compose file is in [docs/docker-compose.yml](docs/docker-compose.yml), an Unraid template in [docs/unraid-template.xml](docs/unraid-template.xml).
 
 📁 **Requirements:** the library and the download folders must be inside the one mount (`/data` here). Dedupearr tells library from downloads from recycle bins by folder names (`media`, `movies`, `tv`, `torrents`, `downloads`, `.trash`, `.recycle`, …); when your names differ, say so with `LIBRARY_DIRS`, `DOWNLOAD_DIRS` and `RECYCLE_DIRS`.
 
 ## 💬 Help and community
 
 - [GitHub Discussions](https://github.com/chrizantoz/dedupearr/discussions) for questions and ideas, [Issues](https://github.com/chrizantoz/dedupearr/issues) for bugs.
-- Unraid users: the Auditarr [support thread](https://forums.unraid.net/topic/201247-support-auditarr-nightly-quality-control-for-your-sonarr-radarr-bazarr-plex-library/) covers Dedupearr too until it has its own.
+- Unraid users: the **Support** link in the Apps tab opens Dedupearr's GitHub Discussions. The Auditarr [support thread](https://forums.unraid.net/topic/201247-support-auditarr-nightly-quality-control-for-your-sonarr-radarr-bazarr-plex-library/) on the Unraid forum covers Dedupearr too.
 
 ## 🔒 Who can open the page
 
@@ -106,6 +106,7 @@ Out of the box the page is open to whoever can reach the port, which at home mea
 
 ## 🛡️ Is it safe? (yes: nothing is deleted outright)
 
+- **It changes files only when you ask.** A file is relinked, moved to the holding bin, put back or deleted only when someone presses that button on Dedupearr's page (or sends the same request to its API). The fix buttons act only with `FIX_MODE=on`. Otherwise the nightly scan only reads, with two exceptions: it deletes held files whose 14 days are over, and it finishes or undoes a move into the bin that a restart cut short.
 - **A dry run until you say otherwise.** Out of the box every **Preview fix** shows the exact steps and nothing is moved, linked or deleted. Mount your media read-only (`:ro`) and that is guaranteed by the system, not only by the code.
 - **With fixes on, a file moves before it goes.** Every fix moves the file to a holding bin first. **Put back** undoes it for 14 days; only then is it deleted. The move is written down before it happens, so a restart or a busy database half way never leaves a file in the bin that Put back does not know, and a relink never leaves the download's name missing, not even for a moment.
 - **Verdicts need evidence.** A hardlink is a shared inode across the library and the download folder. "Stored twice" needs identical content, confirmed by checksum, and a relink compares every byte again right before the change. "Looks alike" is a same-size file whose content differs, and it is never called waste.
@@ -137,7 +138,7 @@ Everything below can be set on the container. Most of it can also be set on the 
 | `TRANSMISSION_URL`, `TRANSMISSION_USER`, `TRANSMISSION_PASSWORD` | empty | Transmission's address (`http://host:9091`) and its login, if it has one |
 | `SABNZBD_URL`, `SABNZBD_APIKEY` | empty | SABnzbd's address (`http://host:8080`) and API key (Config → General) |
 | | | **You may not need any client address.** With Sonarr or Radarr connected, Dedupearr reads their *Download Clients* page and asks every client listed there. The arrs never share passwords or API keys, so a client that needs one still needs it set here (About says so). A client the arrs list as switched off is asked once, briefly: if it still runs, its files are explained; if not, About notes it quietly. Two clients of one kind (two qBittorrents, say) are two clients: each is asked, and About names each by its address. The one password set here for a kind is used for both |
-| `FIX_MODE`, `HOLDING_DIR`, `HOLD_DAYS` | `dryrun`, `<first root>/.dedupearr-holding`, `14` | What a fix may do: `off`, `dryrun` (show the steps, change nothing) or `on` (arrives fix by fix in phase 3: orphans and finished leftovers so far); where moved files wait and for how long before deletion |
+| `FIX_MODE`, `HOLDING_DIR`, `HOLD_DAYS` | `dryrun`, `<first root>/.dedupearr-holding`, `14` | What a fix may do: `off`, `dryrun` (show the steps, change nothing) or `on` (a button on the page then relinks an identical copy, removes a torrent past your seeding rule through its client, or moves an orphan or an old recycle-bin file to the holding bin; the mount must be writable); where moved files wait and for how long before deletion |
 | `AUDITARR_URL`, `AUDITARR_PATH_MAP` | empty | Living next to [Auditarr](https://github.com/chrizantoz/auditarr). With its address set, Dedupearr reads which files Auditarr changed and where its trash is: rows say "Auditarr changed the library copy" with what and when, and the trash is left alone. `AUDITARR_PATH_MAP=auditarrpath=ourpath` is only for when the two containers see the files under different paths. Auditarr must let your own network in without a sign-in. |
 | `PLEX_URL`, `PLEX_TOKEN`, `PLEX_PATH_MAP` | empty | Plex's address (`http://host:32400`) and token. With them set, a library file in a folder no Plex library looks in is **Outside Plex's folders**, and one Plex has not indexed a day after it got there is **Plex does not show it**; neither is waste. Read only, the token goes in a header and is never shown or logged, and a Plex that cannot be read in full gives no Plex verdict that night. `PLEX_PATH_MAP` (`plexpath=ourpath`) is for a Plex that sees the files under another path |
 | `NTFY_URL`, `NTFY_TOKEN` or `NTFY_TOKEN_FILE`, `PUBLIC_URL`, `DIGEST` | empty, empty, empty, `on` | The morning message. `NTFY_URL` is the full address of an [ntfy](https://ntfy.sh) topic; with it set, one message goes to your phone after each nightly scan. The token is only for a topic that needs one. `PUBLIC_URL` is the page's address, so a tap on the message opens it; changes sent from a page at that address are taken too, which a reverse proxy that rewrites `Host` needs. `DIGEST=off` stops the message. With Auditarr next to it, leave `NTFY_URL` empty here and set Dedupearr's address in Auditarr's settings: both apps then arrive as one message. |
@@ -152,7 +153,7 @@ Everything below can be set on the container. Most of it can also be set on the 
 
 ## 🧑‍💻 For developers
 
-🧪 **Testing** (full write-up: [docs/TESTING.md](docs/TESTING.md)): a fake disk with every situation, verdict and plain-language tests, an API contract test that records the UI fixtures, a random-disk fuzzer, chaos, mutation and performance checks, a jsdom UI bot on five edge worlds, a data fuzzer, bot lints and a real-browser bot with screenshots. CI runs all of it on every push and publishes the image only when it is green.
+🧪 **Testing** (full write-up: [docs/TESTING.md](docs/TESTING.md)): a fake disk with every situation, verdict and plain-language tests, an API contract test that records the UI fixtures, a random-disk fuzzer, chaos, mutation and performance checks, a jsdom UI bot on the main data and on edge worlds, a data fuzzer, bot lints and a real-browser bot with screenshots. CI runs all of it on every push and publishes the image only when it is green.
 
 🗂️ **Project layout**
 

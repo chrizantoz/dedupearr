@@ -3,7 +3,7 @@
 One command does the whole checklist:
 
 ```bash
-scripts/release.sh v0.1.0 --prerelease        # drop --prerelease once out of beta
+scripts/release.sh v0.3.0 --prerelease        # drop --prerelease once out of beta
 ```
 
 What it does, in order:

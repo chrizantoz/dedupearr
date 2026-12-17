@@ -5,9 +5,10 @@ For every video file under your media and download folders it says what the file
 nothing, a second copy that wastes space, a download nothing in the library matches, or an old recycle-bin entry - and shows
 the evidence (inode, link count, size, checksum) in one plain sentence.
 
-Phase 1: scan and tell. Phase 2 (in this file too): ask the download clients (Deluge, NZBGet, qBittorrent) and the arrs' import history, so a
-download becomes "leftover", "orphan", "seeding only", with the client's seeding state and whether your seeding rule lets it go now. Still read-only.
-Phase 3: fixes behind a dry run, a holding bin and a 14-day undo.
+Phase 1: scan and tell. Phase 2: ask the download clients (Deluge, NZBGet, qBittorrent, rTorrent, Transmission, SABnzbd) and the arrs' import history, so a
+download becomes "leftover", "orphan", "seeding only", with the client's seeding state and whether your seeding rule lets it go now.
+Phase 3 (PHASE below, shown on About): fixes behind a dry run, a holding bin and a 14-day undo. A file changes only when someone presses a fix
+button on this app's page (or sends the same request to /api/fix) with FIX_MODE=on. The scan only reads, apart from deleting held files whose HOLD_DAYS are over and settling a move a restart cut short.
 
 Verdict codes (never shown raw; see LABEL and sentence()):
   REAL_COPY          library file and download file are one file with two names (hardlink)       wasted 0
@@ -26,8 +27,8 @@ Verdict codes (never shown raw; see LABEL and sentence()):
                      nothing to say otherwise: not library material, so a quiet verdict instead of "to decide"   wasted 0
   DOWNLOADING        a client is still downloading it                                              wasted 0
   AWAITING_IMPORT    finished, and an arr has it in its queue waiting to import (or blocked)        wasted 0
-Phase 3 (in progress): /api/fix shows the plan for a row (relink, remove through the client, holding bin, empty an old bin). FIX_MODE=dryrun by default:
-nothing is touched. With FIX_MODE=on the fixes in LIVE_KINDS run (P3.1: orphans move to the holding bin); /api/restore puts a held file back for HOLD_DAYS.
+Phase 3: /api/fix shows the plan for a row (relink, remove through the client, holding bin, empty an old bin). FIX_MODE=dryrun by default:
+nothing is touched. With FIX_MODE=on the fixes in LIVE_KINDS run (all four today); /api/restore puts a held file back for HOLD_DAYS.
   BIN_OLD            in a recycle bin longer than RECYCLE_DAYS (counted from when it got there)    wasted size
   BIN_RECENT         in a recycle bin, within the rule                                            wasted 0
   OTHER              in a folder that is neither library, downloads nor recycle bin               wasted 0
@@ -42,7 +43,7 @@ P2.5, only with Plex connected (PLEX_URL) and only after a complete read of it:
 import os, re, sys, json, time, shutil, sqlite3, hashlib, threading, datetime, argparse, traceback, base64, urllib.request, urllib.parse, http.cookiejar
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
 
-APP = "Dedupearr"; TAGLINE = "the truth about your storage"; PHASE = 1
+APP = "Dedupearr"; TAGLINE = "the truth about your storage"; PHASE = 3   # of 4; README's "Phase N of 4" and docs/RELEASING.md follow it (tests/docs.py)
 VERSION = os.environ.get("APP_VERSION", "dev"); REVISION = os.environ.get("APP_REVISION", "")
 CONFIG_DIR = os.environ.get("CONFIG_DIR", "/config"); os.makedirs(CONFIG_DIR, exist_ok=True)
 DB_PATH = os.path.join(CONFIG_DIR, "dedupearr.db")
@@ -854,7 +855,7 @@ def client_text(ci):
     if is_usenet(ci): return f"{ci['client']}: {ci['state']}" + (f" ({ci['label']})" if ci.get("label") else "")
     return f"{ci['client']}: {ci['state']}, ratio {ci['ratio']:.2f}, {ci['seeding_days']:.0f} days" + (f", label {ci['label']}" if ci.get("label") else "")
 
-FIX_MODE = (_env("FIX_MODE", "dryrun") or "dryrun").lower()   # off | dryrun | on. Phase 3: every fix shows its steps first; "on" arrives step by step and stays off until you turn it on
+FIX_MODE = (_env("FIX_MODE", "dryrun") or "dryrun").lower()   # off | dryrun | on. Phase 3: every fix shows its steps first; nothing changes until you turn it on
 HOLDING_DIR = _env("HOLDING_DIR") or (SCAN_ROOTS[0].rstrip("/") + "/.dedupearr-holding"); HOLD_DAYS = int(_env("HOLD_DAYS", "14") or 14)
 VIDEO_EXT = {".mkv", ".mp4", ".avi", ".m4v", ".mov", ".ts", ".m2ts", ".wmv", ".webm", ".mpg", ".mpeg", ".flv", ".iso"}
 SAMPLE = 1024 * 1024
@@ -1328,7 +1329,7 @@ def _sentence(v):
         if unk: return f"A usenet download nothing in the library matches and no arr imported: {ci['client']} {how}. Usenet does not seed; import it if you want it. {size} to decide on. {unknown_sentence(unk, True)}"
         return f"A usenet download nothing in the library matches and no arr imported: {ci['client']} {how}. Usenet does not seed, so nothing holds it; import it if you want it, otherwise it can go. {size} to decide on."
     if code == "DOWNLOAD_UNMATCHED" and unk: return f"Nothing in the library matches this download. It may be a leftover from an upgrade, an orphan, or something still seeding. {size} to decide on. {unknown_sentence(unk, bool(hs))}"
-    if code == "DOWNLOAD_UNMATCHED": return f"Nothing in the library matches this download. It may be a leftover from an upgrade, an orphan, or something still seeding; the download-client check (phase 2) will tell. {size} to decide on."
+    if code == "DOWNLOAD_UNMATCHED": return f"Nothing in the library matches this download. It may be a leftover from an upgrade, an orphan, or something still seeding. Connect Sonarr or Radarr on the Setup tab and the next scan tells which. {size} to decide on."
     if code == "DOWNLOAD_OTHER_RELEASE": return f"Nothing identical in the library, but it holds a different release of the same title: {t}. If that one is the keeper, this download is a leftover from an upgrade and can go once seeding is done. {size} to get back.{tail}"
     if code == "BIN_OLD": return f"In a recycle bin longer than your {RECYCLE_DAYS}-day rule. Emptying it would free {size}."
     if code == "BIN_RECENT": return f"In a recycle bin, within your {RECYCLE_DAYS}-day rule. It will show up here when the rule runs out."
@@ -1824,9 +1825,9 @@ def remove_pack(c, v, torrent, paths, why, now=None, cfg=None):
     record_action(c, "on", "remove", v["path"], f"removed the torrent '{torrent['name']}' from {torrent['client']} (files kept)", f"done; {len(held)} files wait in the holding bin" + (f", {stay} linked to the library stayed" if stay else ""))
     return 200, {"ok": True, "dry_run": False, "held_ids": held, "files": len(held), "frees": freed, "frees_h": human(freed),
                  "note": f"Removed the torrent from {torrent['client']} and moved its {len(held)} files to the holding bin" + (f"; {stay} that {'are' if stay != 1 else 'is'} linked to the library stayed" if stay else "") + f". {human(freed)} comes back after {HOLD_DAYS} days; Put back (Actions tab) returns each file until then, not the torrent."}
-LIVE_KINDS = {"bin", "remove", "relink", "empty"}   # P3.4 (2026-11-14): old recycle-bin files go to the holding bin like everything else. P3.3 (2026-11-14): relink an identical copy. P3.1: orphans to the holding bin. P3.2 (2026-11-14): remove a leftover or second copy through the client. Relink and emptying the recycle bin stay dry runs until their gates pass
+LIVE_KINDS = {"bin", "remove", "relink", "empty"}   # P3.4 (2026-11-14): old recycle-bin files go to the holding bin like everything else. P3.3 (2026-11-14): relink an identical copy. P3.1: orphans to the holding bin. P3.2 (2026-11-14): remove a leftover or second copy through the client. All four kinds of fix in FIXABLE are live
 def ui_fix(c, path, background=False, fresh=None):
-    """POST /api/fix: show the plan (dry run) or carry it out (on). Phase 3 ships the 'on' branch fix by fix; until then every call is a dry run."""
+    """POST /api/fix: show the plan (dry run) or carry it out (on, for the kinds in LIVE_KINDS); with FIX_MODE off or dryrun every call is a dry run."""
     if SCANNING["on"]: return 409, {"error": "a scan is running; try again in a minute, so a fix never races the scan"}
     if FIXING["path"]: return 409, {"error": "another fix is still comparing two big files; try again when it is done"}
     r = c.execute("SELECT * FROM verdict WHERE path=?", (path,)).fetchone()
