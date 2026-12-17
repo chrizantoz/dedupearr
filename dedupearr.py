@@ -85,7 +85,7 @@ AUDITARR_STATUS = {}   # {"ok": bool, "n": int, "note": str} after a scan asked;
 PLEX_URL = _env("PLEX_URL").rstrip("/"); PLEX_TOKEN = _env("PLEX_TOKEN")   # P2.5: Plex's address and token; Dedupearr reads which library files Plex has indexed. The token only ever travels in a header
 PLEX_PATH_MAP = [tuple(x.split("=", 1)) for x in _env("PLEX_PATH_MAP").split(",") if "=" in x]   # plexpath=ourpath when Plex sees the files under another path
 PLEX_STATUS = {}   # {"ok": bool, "n": int, "libraries": int, "note": str} after a scan asked; shown on About
-PLEX_GRACE_H = 24   # a library file younger than this is never called unindexed: Plex may simply not have scanned yet
+PLEX_GRACE_H = 24   # a library file that got to its place less than this ago is never called unindexed: Plex may simply not have scanned yet
 PLEX_PAGE = 1000; PLEX_MAX_PAGES = 500   # items per request, and the most requests for one library; a library that does not end by then counts as not read
 PLEX_CODES = ("NOT_IN_PLEX_FOLDER", "NOT_IN_PLEX")
 CLIENT_STATUS = {}   # "Deluge" -> {"ok": bool, "n": int, "note": str}; shown on About
@@ -884,10 +884,10 @@ def walk(roots):
                     except OSError as e2: note_error(f"cannot stat {e.path}: {e2}")
 
 def arrived(path, st):
-    """#48: when a file got to where it is, for the recycle-bin rule. A move into a bin keeps the file's own modified date (a file last changed a year ago
-    and binned yesterday would count as a year in the bin), but it does change the inode's change time (ctime) on Linux file systems, and nothing can set
-    ctime back. So the later of the two counts. Anything that touches the file in the bin afterwards (a permissions fix, a new hardlink) starts the
-    count again: later, never earlier."""
+    """#48: when a file got to where it is, for the recycle-bin rule and (D7) Plex's day of grace. A move into a bin keeps the file's own modified date
+    (a file last changed a year ago and binned yesterday would count as a year in the bin), and so does an import into the library (moved or hardlinked),
+    but both change the inode's change time (ctime) on Linux file systems, and nothing can set ctime back. So the later of the two counts. Anything that
+    touches the file afterwards (a permissions fix, a new hardlink) starts the count again: later, never earlier."""
     return max(st.st_mtime, st.st_ctime)
 
 def scan(c=None, now=None):
@@ -1018,7 +1018,8 @@ def judge(c, now, ctx=None):
         if hit is None:
             if (un := inside(px["unread"])): return None, f"inside {un[0]}, a folder of Plex's library {un[1]}, which is not a film or show library, so Dedupearr does not ask Plex about it"
             return "NOT_IN_PLEX_FOLDER", f"no Plex library looks in this folder; Plex's film and show libraries are {px_libs}. If one of them is this folder under another path, set PLEX_PATH_MAP (plexpath=ourpath)"
-        if now - r["mtime"] < PLEX_GRACE_H * 3600: return None, f"inside {hit[0]}, a folder of Plex's library {hit[1]}; Plex has not indexed it yet, and it is under {PLEX_GRACE_H} hours old, so Plex may not have scanned since"
+        if now - max(r["mtime"], r.get("arrived") or 0) < PLEX_GRACE_H * 3600:   # D7: since it got here, like the bin (an import keeps the file's own date); not known = its own date, never earlier
+            return None, f"inside {hit[0]}, a folder of Plex's library {hit[1]}; Plex has not indexed it yet, and it got here under {PLEX_GRACE_H} hours ago, so Plex may not have scanned since"
         return "NOT_IN_PLEX", f"inside {hit[0]}, a folder of Plex's library {hit[1]}, but Plex has not indexed this file"
     for r in rows:
         if r["path"] in verdicts:
