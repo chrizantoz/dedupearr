@@ -4,6 +4,7 @@ Run: python tests/mutation_check.py [all | index]   (CI rotates one mutant per d
 import datetime, os, shutil, subprocess, sys, tempfile
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently breaks the rule)
+    ("holding bin: a removed torrent's magnet link is not kept with the held file (#24)", 'torrent_ref(torrent), mag, obj["held_id"]', 'torrent_ref(torrent), None, obj["held_id"]'),
     ("holding bin: Delete all now deletes without being told you are sure", 'if sure is not True: return 400, {"error": "this deletes every file', 'if False: return 400, {"error": "this deletes every file'),
     ("holding bin: Delete all now runs beside a scan", 'if SCANNING["on"]: return 409, {"error": "a scan is running; try again in a minute, so nothing is deleted', 'if False: return 409, {"error": "a scan is running; try again in a minute, so nothing is deleted'),
     ("hardlinks never recognised", 'if "library" in kinds and "download" in kinds:', 'if False and "library" in kinds and "download" in kinds:'),

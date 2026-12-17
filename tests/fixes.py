@@ -126,6 +126,21 @@ check("remove: an rTorrent leftover past the rule has no button, the fix is refu
 RT = next(t for t in world["rtorrent"] if t["id"] == "B1B2C3D4E5F60718293A4B5C6D7E8F9012345678"); world["rtorrent"].remove(RT); code3, obj3 = d.remove_fix(c, vrl, ["x"]); world["rtorrent"].append(RT)
 check("remove: an rTorrent row stays refused even when rTorrent no longer lists the torrent at fix time; the next scan judges the file again", code3 == 409 and "cannot remove torrents" in obj3.get("error", "") and os.path.exists(P["rt_left"]), (code3, obj3))
 d.client_remove({"client": "qBittorrent", "id": "abc123", "name": "x"}); check("remove: qBittorrent is told to keep the files too", world["_removed"][-1] == ("abc123", "false"), world["_removed"][-1])
+# ---- #24: a held file keeps the magnet link of the torrent it came from, so Put back can offer it. Dedupearr never adds a torrent to any client
+import urllib.parse as up  # noqa: E402
+sent = []; _hj = d.http_json
+def _spy(url, data=None, *a, **k): sent.append(url + " " + json.dumps(data)[:120]); return _hj(url, data, *a, **k)
+d.http_json = _spy; HX = "0123456789abcdef0123456789abcdef01234567"; TRK = "udp://tracker.example.org:1337/announce"
+for h in d.holding(c)["items"]:
+    if h["orig"] == scary: d.restore_held(c, h["id"])
+world["deluge"] = [t for t in world["deluge"] if t["id"] not in ("scary", HX)] + [dict(T0, id=HX, trackers=[TRK])]; d.scan(now=now)
+code, obj = d.ui_fix(c, scary); hm = [h for h in d.holding(c)["items"] if h["orig"] == scary]; m = hm[0]["magnet"] if hm else ""; q = up.parse_qs(m.partition("?")[2])
+check("magnet: removing a torrent through its client keeps its magnet link with the held file", code == 200 and len(hm) == 1 and m.startswith("magnet:?"), (code, obj, hm))
+check("magnet: the link is a valid magnet URI with the torrent's info-hash, its name and the tracker the client reported", q.get("xt") == ["urn:btih:" + HX] and q.get("dn") == [T0["name"]] and q.get("tr") == [TRK], m)
+code, obj = d.restore_held(c, hm[0]["id"]) if hm else (0, {}); check("magnet: Put back still offers the link once the row has left the bin", code == 200 and obj.get("magnet") == m, obj)
+world["deluge"].append(dict(T0, id=HX)); d.scan(now=now); world["deluge"] = [t for t in world["deluge"] if t["id"] != HX]; code, obj = d.ui_fix(c, scary)
+hm = [h for h in d.holding(c)["items"] if h["orig"] == scary]; q = up.parse_qs((hm[0]["magnet"] if hm else "").partition("?")[2])
+check("magnet: a torrent already gone from its client still leaves a link built from the scan's info-hash, with no tracker", code == 200 and q.get("xt") == ["urn:btih:" + HX] and "tr" not in q, (code, hm))
 # ---- 'Move all shown' (2026-11-14): many plain moves in one press, each through the same checks; a torrent removal never rides along
 hid = next(h["id"] for h in d.holding(c)["items"] if h["orig"] == scary); d.restore_held(c, hid); world["deluge"].append(dict(T0))
 B = [os.path.join(DATA, "torrents", "tv", f"Nobody.Knows.bulk{k}.mkv") for k in (1, 2, 3, 4)]
@@ -455,5 +470,17 @@ mg2 = c.execute("SELECT * FROM merged WHERE path=?", (SP,)).fetchone(); d.scan(n
 check("split: merged again from its row: one file again, the record is the new merge, and the warning is gone", code == 200 and os.lstat(SP).st_ino == os.lstat(SPL).st_ino and mg2["held_id"] == obj["held_id"] and row(SP)["code"] == "LINKED_SEED" and not any("came apart" in h["text"] for h in d.about(c)["health"]), (code, obj))
 code, obj = d.restore_held(c, obj["held_id"]); d.scan(now=now); S2, v2 = sp_row()
 check("split: Put back undoes the merge on purpose, so the pair is not called 'came apart' afterwards", code == 200 and os.lstat(SP).st_ino == ino_split and c.execute("SELECT 1 FROM merged WHERE path=?", (SP,)).fetchone() is None and v2["code"] == "DUPLICATE_COPY" and not v2["split"] and "came apart" not in v2["plain"] and v2["removable"], (code, v2 and v2["plain"]))
+d.FIX_MODE = "on"; d.scan(now=now); orph = next((i for i in d.state(c)["items"] if i["fixable"] and i["code"] == "ORPHAN"), None)
+code, obj = d.ui_fix(c, orph["path"]) if orph else (0, {}); ho = [h for h in d.holding(c)["items"] if orph and h["orig"] == orph["path"]]
+check("magnet: a held orphan that no torrent held carries no link", code == 200 and len(ho) == 1 and ho[0]["magnet"] == "", (code, obj, ho))
+check("magnet: a torrent id that is no info-hash gives no link; the client's own link is used when it is for this torrent", d.magnet_link({"id": "scary", "name": "x"}) is None
+      and d.magnet_link({"id": HX.upper(), "name": "x"}, "magnet:?xt=urn:btih:" + HX + "&tr=" + TRK) == "magnet:?xt=urn:btih:" + HX + "&tr=" + TRK
+      and d.magnet_link({"id": HX, "name": "a b"}, "magnet:?xt=urn:btih:" + "f" * 40).startswith("magnet:?xt=urn:btih:" + HX + "&dn=a%20b"))
+world["qbit"].append({"id": HX, "name": "Q", "save_path": DATA, "state": "uploading", "ratio": 2.0, "seeding_time": 9e6, "files": [], "magnet": "magnet:?xt=urn:btih:" + HX + "&dn=Q&tr=" + TRK})
+check("magnet: qBittorrent's own magnet link is read for the torrent", d.torrent_magnet({"client": "qBittorrent", "kind": "qBittorrent", "id": HX, "name": "Q"}) == world["qbit"][-1]["magnet"])
+world["qbit"].pop(); world["_down"] = {"deluge"}
+check("magnet: a client that does not answer still leaves a link from the info-hash and the name", d.torrent_magnet({"client": "Deluge", "kind": "Deluge", "id": HX, "name": "N"}) == "magnet:?xt=urn:btih:" + HX + "&dn=N"); world.pop("_down")
+check("magnet: no add-torrent call was ever made to any client", sent and not any("add" in u.split(" ")[0].rsplit("/", 1)[-1] or "add_torrent" in u for u in sent), [u for u in sent if "add" in u][:3])
+d.http_json = _hj
 d.FIX_MODE = "dryrun"
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)
