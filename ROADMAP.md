@@ -13,7 +13,7 @@ Proposal and research: the owner's doc "Dedupearr: the truth about your storage"
 
 ## 🩺 Health check 2026-12-16: what was fixed, what comes next
 
-Fixed and shipped (each with a test that would have caught it):
+Fixed, in the `latest` image (each with a test that would have caught it):
 - 🟢 **#43 #44 #45** A download is free only when every client answered, can be matched to the files Dedupearr sees, and no other torrent holds the file. Every client is asked again, live, right before any change.
 - 🟢 **#46** A client found through an arr survives a restart.
 - 🟢 **#47** The holding bin writes a move down before it happens; half-finished moves are settled from the disk.
