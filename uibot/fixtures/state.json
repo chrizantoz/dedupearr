@@ -1,7 +1,7 @@
 {
  "app": "Dedupearr",
  "tagline": "the truth about your storage",
- "phase": 1,
+ "phase": 3,
  "version": "dev",
  "revision": "",
  "read_only": true,

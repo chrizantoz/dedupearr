@@ -20,7 +20,7 @@ Out of the box it changes nothing on disk: fixes run as a dry run that shows the
 
 1. 👀 Open the page. The first sentence says how big your library is and how much is wasted. If it says nothing is wasted, you are done.
 2. 🧐 Look at **Needs a decision**: the rows Dedupearr cannot settle for you. Read the sentence, open **evidence** if you want the numbers.
-3. 🔘 Press **Ignore** on the rows you have decided about. In phase 1 you make the change yourself (delete the old torrent in your client, empty the bin); from phase 3 the row carries the button.
+3. 🔘 Press **Ignore** on the rows you have decided about. A row that can be fixed carries **Preview fix**: in dry run, the default, it shows the steps and changes nothing; with fixes switched on (`FIX_MODE=on`) its button makes the change.
 
 ## 🚦 Reading a verdict
 
@@ -32,9 +32,9 @@ Each row is one file with a coloured chip:
 | 🟢 **Only copy** | one copy, in the library | nothing |
 | 🟢 **Two names, one file** | two names inside the library share one file | nothing |
 | 🟢 **Seeding name** | the download-folder name of a Real copy | nothing (it is listed under its library row) |
-| 🟡 **Stored twice** | the library file and the download are two separate files with identical content | the download can go once seeding is done; relinking (phase 3) gives the space back and keeps seeding |
+| 🟡 **Stored twice** | the library file and the download are two separate files with identical content | the download can go once seeding is done; relinking (**Make them one file**) gives the space back and keeps seeding |
 | 🟡 **Stored twice, header differs** | same, except the first megabyte: a language tag or title was edited on one copy (Auditarr does this) | the download can go once seeding is done; never relink these (the torrent would put the old header back) |
-| 🟡 **Download without a match** | nothing in the library matches this download | a leftover from an upgrade, an orphan or still seeding; phase 2 asks the client and tells you which |
+| 🟡 **Download without a match** | nothing in the library matches this download | a leftover from an upgrade, an orphan or still seeding; connect Sonarr or Radarr and the next scan tells you which |
 | 🟡 **Different release in library** | nothing identical, but the library has another release of the same title (same name and year, or same episode) | almost always a leftover from an upgrade: the download can go once seeding is done |
 | 🟡 **Leftover from an upgrade** | Sonarr or Radarr imported this download, and the library has since replaced the file it became | it can go; the row says whether seeding is done |
 | 🔴 **Orphan** | no download client knows this file and no arr imported it | nothing holds it; it can go |
@@ -143,11 +143,11 @@ Auditarr rewrites files (rewrap, track labels, time bar) and Dedupearr moves the
 
 **A row says the client's "seeding clock looks reset". What does that mean?** The client reports far fewer days of seeding than have passed since the torrent finished (for example finished 45 days ago, 2 days seeded). A client that is stopped without saving (killed, or out of memory) loses this count; a paused or queued torrent also counts less. Dedupearr only tells you: your seeding rule still goes by the client's number, so such a torrent waits longer than its age suggests. Change the rule on the Settings tab if you want it to go sooner.
 
-**A torrent is still seeding; can I delete the "Stored twice" download?** Not while it seeds: the client needs the file. Phase 3's relink keeps seeding and frees the space. Until then, leave it or remove the torrent in your client when its seeding time is up.
+**A torrent is still seeding; can I delete the "Stored twice" download?** Not while it seeds: the client needs the file. **Make them one file** keeps seeding and frees the space (it needs `FIX_MODE=on`). Otherwise leave it, or remove the torrent in your client when its seeding time is up.
 
 **Why does it say "header differs"?** Auditarr (or you, with a tag editor) changed the audio-language tag or the title inside the library file. The video is the same, the first megabyte is not. Those two files must never be relinked: the torrent client would write the old header back over the fixed library file.
 
-**What does "Download without a match" mean?** No library file has the same content. It may be an old release that an upgrade replaced, a download that never imported, or something you keep only for seeding. Phase 2 asks the download client and the arrs and says which.
+**What does "Download without a match" mean?** No library file has the same content. It may be an old release that an upgrade replaced, a download that never imported, or something you keep only for seeding. With Sonarr or Radarr connected, Dedupearr asks them and the download clients, and says which.
 
 **What is "your seeding rule"?** Two numbers and a word in the settings: `SEED_MIN_RATIO` (1.0 by default), `SEED_MIN_DAYS` (14) and `SEED_RULE` (`both`: the ratio and the days must both be reached, which is what private trackers expect; `either`: one of them is enough, fine for public trackers). The default, `auto`, uses `both` for private torrents and `either` for public ones; Deluge and qBittorrent say which is which. Set them to what your trackers expect. A row still seeding says where the Preview fix button would be when it can go ("Still seeding · can go in about 4 days"). Usenet downloads have no seeding, so they can go as soon as the arr has imported them.
 

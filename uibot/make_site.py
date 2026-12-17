@@ -28,7 +28,10 @@ open(os.path.join(OUT, "demo.html"), "w", encoding="utf-8").write(ui)
 verdicts = [("Real copy", "the library file and the download are one file with two names (a hardlink); seeding costs nothing", "good"),
             ("Stored twice", "the library file and the download are two separate files with identical content", "warn"),
             ("Stored twice, header differs", "the same, except the first megabyte: a language tag or title was edited on one copy", "warn"),
-            ("Download without a match", "nothing in the library matches this download; phase 2 asks the torrent client", "warn"),
+            ("Download without a match", "nothing in the library matches this download, and no download client or arr has said yet what it is", "warn"),
+            ("Leftover from an upgrade", "an arr imported this download, and the library has since replaced or rewritten that file", "warn"),
+            ("Orphan", "no download client knows the file and no arr imported it, so nothing holds it", "warn"),
+            ("Seeding only", "a client seeds it and no arr ever imported it, such as software or a torrent you keep", "grey"),
             ("Looks alike", "same size as a library file but different content; not a duplicate", "grey"),
             ("Old recycle-bin file", "in a recycle bin longer than your rule", "grey")]
 rows = "".join(f'<tr><td><span class="chip {t}">{html.escape(n)}</span></td><td>{html.escape(w)}</td></tr>' for n, w, t in verdicts)
@@ -57,16 +60,16 @@ footer{{color:var(--muted);font-size:14px}}
 <div class="cta"><a class="primary" href="{LIVE}">🧪 Try the live demo</a><a href="demo.html">Static copy of the page</a><a href="{REPO}#-quick-start-docker">Install it</a><a href="{REPO}">Source on GitHub</a></div></section>
 <section><h2>What it tells you</h2><p style="margin:8px 0 14px">One of these per file, with the inodes, link counts, sizes and checksums behind it one click away.</p>
 <div style="overflow-x:auto"><table>{rows}</table></div></section>
-<section><h2>How it works</h2><p style="margin:8px 0 14px">Phase 1 is read-only: it looks and tells. Phase 2 asks the torrent client and the arrs; phase 3 adds the fixes behind a dry run and a 14-day undo.</p>
+<section><h2>How it works</h2><p style="margin:8px 0 14px">Every night it reads the disk, asks your download clients and the arrs, and says what each file is. It changes a file only when you ask, such as with a fix button on its page, and only with fixes switched on (<code>FIX_MODE=on</code>): it relinks an identical copy, removes a torrent past your seeding rule through its client, or moves a file to a holding bin where <b>Put back</b> works for 14 days. Out of the box every fix is a dry run that only shows its steps.</p>
 <picture><source media="(prefers-color-scheme: light)" srcset="how-it-works.svg"><img src="how-it-works-dark.svg" alt="Every night Dedupearr reads the disk, groups names that share one file, compares the rest by checksum and gives each file one verdict with its evidence" style="width:100%;height:auto"></picture></section>
 <section><h2>What it looks like</h2><div class="shots" style="margin-top:14px"><img src="screenshots/files-dark.png" alt="Files tab"><img src="screenshots/space-dark.png" alt="Space tab"><img src="screenshots/about-dark.png" alt="About tab"><img src="screenshots/phone-dark.png" alt="Phone layout"></div></section>
-<section><h2>Run it</h2><p style="margin:8px 0 14px">One container, one read-only mount that holds both the library and the download folder.</p>
+<section><h2>Run it</h2><p style="margin:8px 0 14px">One container, one mount that holds both the library and the download folder. Read-only is enough to look; fixes need it writable.</p>
 <pre>docker run -d --name dedupearr --restart unless-stopped -p 3092:3092 \\
-  -e TZ=America/Winnipeg -v /path/to/appdata/dedupearr:/config -v /path/to/media:/data:ro \\
+  -e TZ=America/New_York -v /path/to/appdata/dedupearr:/config -v /path/to/media:/data:ro \\
   ghcr.io/chrizantoz/dedupearr:latest</pre>
-<div class="grid"><div class="card"><b>Unraid</b><span>Add Container → paste the template URL from the <a href="{REPO}/blob/main/docs/INSTALL.md">install guide</a>.</span></div>
+<div class="grid"><div class="card"><b>Unraid</b><span>Apps tab → search <b>Dedupearr</b> → Install. The <a href="{REPO}/blob/main/docs/INSTALL.md">install guide</a> has the details.</span></div>
 <div class="card"><b>Docker compose</b><span>A ready file is in <a href="{REPO}/blob/main/docs/docker-compose.yml">docs/docker-compose.yml</a>.</span></div>
-<div class="card"><b>Safe by construction</b><span>Read-only mount, no code path that changes a file, verdicts only with evidence. <a href="{REPO}/blob/main/SECURITY.md">Security</a> · <a href="{REPO}/blob/main/docs/TESTING.md">How it is tested</a>.</span></div></div></section>
+<div class="card"><b>Safe by construction</b><span>A dry run until you switch fixes on, a holding bin with 14 days of Put back, every download client asked again right before a change, verdicts only with evidence. <a href="{REPO}/blob/main/SECURITY.md">Security</a> · <a href="{REPO}/blob/main/docs/TESTING.md">How it is tested</a>.</span></div></div></section>
 <footer>GPL-3.0 · <a href="{REPO}/blob/main/docs/USER-GUIDE.md">User guide</a> · <a href="{REPO}/blob/main/FEATURES.md">Features</a> · <a href="{REPO}/blob/main/ROADMAP.md">Roadmap</a> · <a href="{REPO}/blob/main/CHANGELOG.md">Changelog</a> · <a href="https://ko-fi.com/chrizantoz">Ko-fi</a> · <a href="https://github.com/sponsors/chrizantoz">GitHub Sponsors</a></footer>
 </main></body></html>"""
 open(os.path.join(OUT, "index.html"), "w", encoding="utf-8").write(page)
