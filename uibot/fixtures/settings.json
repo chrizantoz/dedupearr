@@ -5,7 +5,7 @@
    "group": "rules",
    "kind": "int",
    "label": "Days a file may sit in a recycle bin",
-   "hint": "Older than this, a recycle-bin file counts as waste.",
+   "hint": "Older than this, a recycle-bin file counts as waste. Counted from when the file got into the bin, not from its own date.",
    "default": "30",
    "source": "default",
    "locked": false,
@@ -145,6 +145,19 @@
    "saved": null
   },
   {
+   "name": "SKIP_DIRS",
+   "group": "rules",
+   "kind": "skipdirs",
+   "label": "Folders the scan skips",
+   "hint": "Full paths, separated by commas, such as /data/media/home-videos. Nothing inside them is scanned, judged or fixed. For a folder you keep out of Plex on purpose; Skip this folder on a row adds one.",
+   "default": "",
+   "source": "default",
+   "locked": false,
+   "value": "",
+   "saved": null,
+   "notes": []
+  },
+  {
    "name": "SONARR_URL",
    "group": "conn:Sonarr",
    "kind": "url",
@@ -153,7 +166,7 @@
    "default": "",
    "source": "container",
    "locked": true,
-   "value": "http://127.0.0.1:57855/sonarr",
+   "value": "http://127.0.0.1:41081/sonarr",
    "saved": null
   },
   {
@@ -177,7 +190,7 @@
    "default": "",
    "source": "container",
    "locked": true,
-   "value": "http://127.0.0.1:57855/radarr",
+   "value": "http://127.0.0.1:41081/radarr",
    "saved": null
   },
   {
@@ -273,7 +286,7 @@
    "default": "",
    "source": "container",
    "locked": true,
-   "value": "http://127.0.0.1:57855/deluge",
+   "value": "http://127.0.0.1:41081/deluge",
    "saved": null
   },
   {
@@ -297,7 +310,7 @@
    "default": "",
    "source": "container",
    "locked": true,
-   "value": "http://127.0.0.1:57855/nzbget",
+   "value": "http://127.0.0.1:41081/nzbget",
    "saved": null
   },
   {
@@ -333,7 +346,7 @@
    "default": "",
    "source": "container",
    "locked": true,
-   "value": "http://127.0.0.1:57855/qbit",
+   "value": "http://127.0.0.1:41081/qbit",
    "saved": null
   },
   {
@@ -477,7 +490,7 @@
    "default": "",
    "source": "container",
    "locked": true,
-   "value": "http://127.0.0.1:57855/plex",
+   "value": "http://127.0.0.1:41081/plex",
    "saved": null
   },
   {

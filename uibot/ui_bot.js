@@ -7,7 +7,8 @@ const html = fs.readFileSync(uiPath, "utf8");
 const data = {}; for (const n of ["state", "about"]) data[n] = JSON.parse(fs.readFileSync(path.join(dataDir, n + ".json"), "utf8"));
 for (const n of ["settings", "setup"]) { const f = path.join(dataDir, n + ".json"); data[n] = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, "utf8")) : null; }   // optional: the server's nightly run fetches only state and about
 const EDGE = fs.existsSync(path.join(dataDir, "edge.json")) ? JSON.parse(fs.readFileSync(path.join(dataDir, "edge.json"), "utf8")).case : "";   // tidy | empty | huge | down | errors
-const posts = []; const errors = [];
+const posts = []; const errors = []; const SKIPPED = {};
+const inFolder = (p, f) => p === f || p.startsWith(f.replace(/\/+$/, "") + "/");
 const vc = new VirtualConsole(); vc.on("jsdomError", e => errors.push(String(e.message || e)));
 const dom = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true, url: "http://dedupearr.test/", virtualConsole: vc, beforeParse(w) {
   w.fetch = async (url, opts) => {
@@ -24,6 +25,13 @@ const dom = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true
       if (u.includes("api/setpassword")) return body({ ok: true, note: "Sign-in is on. This browser stays signed in; others are asked." });
       if (u.includes("api/local_login")) return body({ ok: true, note: "saved" });
       if (u.includes("api/unignore")) return body({ ok: true, note: "back in Needs you" });
+      if (u.includes("api/skip")) {   // #38: the folder's rows leave the list; Undo puts back exactly the list as it was
+        const b = JSON.parse(opts.body), f = String(b.folder || ""), sk = data.state.skip = data.state.skip || { folders: [], locked: false, left_out: [] };
+        if (b.remove) { const k = sk.folders.findIndex(x => x.path === f), back = SKIPPED[f] ? SKIPPED[f].length - data.state.items.length : 0; if (k >= 0) sk.folders.splice(k, 1); if (SKIPPED[f]) { data.state.items = SKIPPED[f]; delete SKIPPED[f]; }
+          return body({ ok: true, changed: k >= 0, closed: 0, back, folder: f, note: `Scanning ${f} again: ${back} rows came back. The next scan looks at everything in it again.`, skip: sk }); }
+        const gone = data.state.items.filter(i => inFolder(i.path, f)).length; SKIPPED[f] = data.state.items; data.state.items = data.state.items.filter(i => !inFolder(i.path, f)); sk.folders.push({ path: f, note: "", rows: gone });
+        return body({ ok: true, changed: true, closed: gone, back: 0, folder: f, warning: "", note: `Skipped ${f}: ${gone} rows left the list. The scan no longer looks inside it, and nothing in it is ever fixed.`, skip: sk });
+      }
       if (u.includes("api/ignore")) { const p = JSON.parse(opts.body).path; const it = data.state.items.find(i => i.path === p); if (it) { it.ignored = true; it.needs_you = false; } return body({ ok: true, note: "hidden from Needs you; it stays in Everything" }); }
       return body({ error: "not found" }, 404);
     }
@@ -170,6 +178,29 @@ process.on("unhandledRejection", e => errors.push("unhandled: " + String(e && e.
     }
   }
   $("nav button[data-tab=files]").click(); await sleep(20);
+  // #38 Skip this folder: offered on the rows that carry a folder, the first press names the folder and the rows that go, the second closes them, Undo brings them back
+  $("#chips button[data-filter=all]").click(); await sleep(10);
+  const SK = data.state.skip || { folders: [], locked: false, left_out: [] }, shown = items.slice(0, 500), withDir = shown.filter(i => i.skip_dir);
+  check("Skip this folder is offered exactly on the rows that carry a folder to skip, and nowhere while the container sets the list", $$("#rows button[data-skip]").length === (SK.locked ? 0 : withDir.length) && (!SK.locked || !$$("#skip-groups button").length), `${$$("#rows button[data-skip]").length} vs ${withDir.length}`);
+  const cnt = {}; if (!SK.locked) shown.forEach(i => { if (i.skip_dir) cnt[i.skip_dir] = (cnt[i.skip_dir] || 0) + 1; }); const multi = Object.keys(cnt).filter(k => cnt[k] >= 2);
+  check("a folder with two or more rows shown gets one Skip button above the table that names it and counts its rows", $$("#skip-groups button[data-skip]").length === multi.length && multi.every(f => $$("#skip-groups button[data-skip]").some(b => b.dataset.skip === f && b.textContent.includes(f.split("/").filter(Boolean).pop()) && b.textContent.includes("×" + items.filter(i => inFolder(i.path, f)).length))), multi.join(","));
+  check("the Files tab names every folder already skipped, with its rows", SK.folders.every(f => $("#skip-now").textContent.includes(f.path) && $("#skip-now").textContent.includes(`${f.path} (${f.rows} row`)) && $("#skipbar").hidden === (!multi.length && !SK.folders.length), $("#skip-now").textContent);
+  for (const where of ["row", "folder"]) {
+    const sb = $(where === "row" ? "#rows button[data-skip]" : "#skip-groups button[data-skip]"); if (!sb) continue;
+    const f = sb.dataset.skip, under = items.filter(i => inFolder(i.path, f)).length, n0 = posts.length, all0 = data.state.items.length; sb.click(); await sleep(30);
+    const ask = where === "row" ? sb.closest("tr").querySelector(".plan") : $("#skip-hint");
+    check(`Skip (${where}): the first press only asks; it names the folder and how many rows go, and posts nothing`, posts.length === n0 && sb.dataset.armed === "1" && /Sure/.test(sb.textContent) && !ask.hidden && ask.textContent.includes(f) && ask.textContent.includes(`${under} row`), ask.textContent);
+    sb.click(); await sleep(80);
+    const sent = posts.slice(n0).find(p => p.url.includes("api/skip"));
+    check(`Skip (${where}): the second press posts the folder`, !!sent && JSON.parse(sent.body).folder === f && !JSON.parse(sent.body).remove, sent && sent.body);
+    check(`Skip (${where}): its rows leave the list at once`, !$$("#rows tr[id^=r-] .path").some(el => inFolder(el.textContent, f)) && data.state.items.length === all0 - under, `${data.state.items.length} vs ${all0} - ${under}`);
+    const undo = $("#toast button[data-unskip]");
+    check(`Skip (${where}): the message says what happened and carries Undo, which can be pressed`, /left the list/.test($("#toast").textContent) && !!undo && undo.dataset.unskip === f && $("#toast").classList.contains("act"), $("#toast").textContent);
+    check(`Skip (${where}): the Files tab now names the folder`, $("#skip-now").textContent.includes(f), $("#skip-now").textContent);
+    const n1 = posts.length; if (undo) undo.click(); await sleep(80);
+    const sent2 = posts.slice(n1).find(p => p.url.includes("api/skip"));
+    check(`Skip (${where}): Undo posts the folder with remove, and exactly those rows come back`, !!sent2 && JSON.parse(sent2.body).folder === f && JSON.parse(sent2.body).remove === true && data.state.items.length === all0 && $$("#rows tr[id^=r-]").length === Math.min(500, all0) && /came back/.test($("#toast").textContent), sent2 && sent2.body);
+  }
   // ignore -> item leaves Needs you
   $("#chips button[data-filter=needs]").click(); await sleep(10);
   if (needs) {
@@ -223,6 +254,11 @@ process.on("unhandledRejection", e => errors.push("unhandled: " + String(e && e.
     check("a connection set on the container (or a page nobody may change) has its Save and its fields switched off", SU.connections.every(k => { const box = $$("#conns .conn").find(x => x.dataset.conn === k.name); const off = k.locked || !SU.writable; return box && box.querySelector("button[data-saveconn]").disabled === off && [...box.querySelectorAll("[data-set]")].every(el => el.disabled === (off || SE.items.find(i => i.name === el.dataset.set).locked)); }));
     check("a password box never shows a saved password", $$("#conns input[type=password]").every(el => el.value === ""));
     check("the arrs' Download Clients list is shown row by row", $$("#found-rows tr").length === Math.max(1, (SU.discovered.found || []).length), $$("#found-rows tr").length);
+    const SS = SU.skip || { folders: [], locked: false, left_out: [] }, sl = $("#skip-list");   // #38: a skip is never invisible
+    check("Setup lists every skipped folder with its rows and what is worth saying, and Scan it again unless the container sets them", $$("#skip-list li").length === SS.folders.length + SS.left_out.length && SS.folders.every(f => sl.textContent.includes(f.path) && sl.textContent.includes(`${f.rows} row`) && (!f.note || sl.textContent.includes(f.note)))
+      && SS.left_out.every(x => sl.textContent.includes(x)) && $$("#skip-list button[data-unskip]").length === (SS.locked ? 0 : SS.folders.length) && (SS.folders.length ? !SS.locked || /container/.test($("#skip-lead").textContent) : /None/.test($("#skip-lead").textContent)), $("#skip-lead").textContent + " | " + sl.textContent.slice(0, 120));
+    const ub = $("#skip-list button[data-unskip]");
+    if (ub) { const n9 = posts.length; ub.click(); await sleep(80); check("Scan it again posts the folder with remove", posts.slice(n9).some(p => p.url.includes("api/skip") && JSON.parse(p.body).folder === ub.dataset.unskip && JSON.parse(p.body).remove === true)); }
     const tb = $("#conns button[data-test]"); const n0 = posts.length; tb.click(); await sleep(80);
     check("Test posts the app's name and shows the answer beside the button", posts.slice(n0).some(p => p.url.includes("api/setup/test") && JSON.parse(p.body).name === tb.dataset.test) && /answered/.test(tb.parentElement.querySelector(".res").textContent), tb.parentElement.querySelector(".res").textContent);
     const open = SU.connections.find(k => !k.locked && SU.writable);
@@ -236,6 +272,8 @@ process.on("unhandledRejection", e => errors.push("unhandled: " + String(e && e.
     $("nav button[data-tab=rules]").click(); await sleep(80);
     const rules = SE.items.filter(i => i.group === "rules");
     check("Settings tab shows one row per rule, and a rule set on the container is switched off", !$("#rules").hidden && $$("#rules-form .setrow").length === rules.length && rules.every(i => $(`#rules-form [data-set=${i.name}]`).disabled === (i.locked || !SE.writable)), $$("#rules-form .setrow").length);
+    const skr = rules.find(i => i.name === "SKIP_DIRS");
+    check("the folders the scan skips have their own row on the Settings tab, with anything worth saying shown under it", !!skr && !!$("#rules-form [data-set=SKIP_DIRS]") && (skr.notes || []).every(n => $("#rules-form").textContent.includes(n)), skr && skr.notes);
     check("'Use the default' appears exactly on rules saved on this page", $$("#rules-form button[data-reset]").length === (SE.writable ? rules.filter(i => i.source === "page" && !i.locked).length : 0));
     check("when the page may not change settings it says why", SE.writable || $("#rules-hint").textContent === SE.why_not, $("#rules-hint").textContent);
     check("the settings only the container sets are listed in words", $$("#rules-fixed li").length === 3 && !rawCode.test($("#rules-fixed").textContent), $("#rules-fixed").textContent);   // fixed: three container-only settings (fixes, folders, holding days)
@@ -253,4 +291,4 @@ process.on("unhandledRejection", e => errors.push("unhandled: " + String(e && e.
   await sleep(100);
   check("every change the page sends says it is JSON (the server refuses anything else, 2026-12-16)", posts.length > 0 && posts.every(p => p.type === "application/json"), posts.filter(p => p.type !== "application/json").map(p => p.url + " as " + (p.type || "no type")).join(", "));
   check("no JavaScript errors during the session", errors.length === 0, errors.join(" | ")); finish();
-})();
+})().catch(e => { console.log("FAIL the bot itself stopped before it finished: " + String(e && e.stack ? e.stack.split("\n").slice(0, 2).join(" ") : e)); process.exit(1); });   // never a silent pass

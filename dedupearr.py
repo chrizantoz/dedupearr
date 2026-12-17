@@ -35,6 +35,9 @@ P2.5, only with Plex connected (PLEX_URL) and only after a complete read of it:
   NOT_IN_PLEX_FOLDER a library file in no folder of any Plex library: Plex never looks there      wasted 0, needs you
   NOT_IN_PLEX        a library file inside a Plex library folder that Plex has not indexed,
                      and older than a day (Plex may not have scanned a newer one yet)             wasted 0, a quiet note
+#38, folders the scan skips (SKIP_DIRS: a folder kept out of Plex on purpose, never walked, never judged, never fixed):
+  SKIPPED_LINK       a download tied to a skipped folder: it has a name the scan cannot see while a skipped folder on the
+                     same disk may hold it, or an arr imported it into a skipped folder. Never waste, never fixed  wasted 0
 """
 import os, re, sys, json, time, shutil, sqlite3, hashlib, threading, datetime, argparse, traceback, base64, urllib.request, urllib.parse, http.cookiejar
 from http.server import ThreadingHTTPServer, SimpleHTTPRequestHandler
@@ -50,6 +53,60 @@ LIBRARY_DIRS = _list("LIBRARY_DIRS", ""); DOWNLOAD_DIRS = _list("DOWNLOAD_DIRS",
 LIBRARY_HINTS = [h.lower() for h in _list("LIBRARY_HINTS", "media,library,movies,movie,films,tv,shows,series,anime,plex,jellyfin")]
 DOWNLOAD_HINTS = [h.lower() for h in _list("DOWNLOAD_HINTS", "torrents,torrent,downloads,download,complete,completed,incomplete,intermediate,seeding,seeds,usenet,nzb,nzbget,sabnzbd,qbittorrent,deluge")]
 RECYCLE_HINTS = [h.lower() for h in _list("RECYCLE_HINTS", ".recycle,.trash,recycle,trash,.recyclebin,#recycle,@recycle,.trash-1000")]
+# #38: folders the scan leaves alone (SKIP_DIRS), such as a folder kept out of Plex on purpose. Plain sentences, pinned in tests/skip_folders.py.
+SAY_SKIP_FULL_PATH = "Write each folder as a full path that starts with /, for example /data/media/home-videos."
+SAY_SKIP_NO_UP = "A folder may not contain .. (one level up); write the full path to it instead."
+SAY_SKIP_NOT_ALL = "Skipping / would leave nothing to scan."
+SAY_SKIP_OUTSIDE = "This folder is not inside any folder Dedupearr scans, so the scan never looks there anyway."
+SAY_SKIP_WHOLE_ROOT = "This folder holds the whole scanned folder {root}, so nothing in it is scanned."
+SAY_SKIP_MISSING = "There is no folder at this path (capitals count), so it skips nothing."
+SAY_SKIP_ADDED = "Skipped {folder}: {rows} left the list. The scan no longer looks inside it, and nothing in it is ever fixed."
+SAY_SKIP_REMOVED = "Scanning {folder} again: {rows} came back. The next scan looks at everything in it again."
+SAY_SKIP_ALREADY = "Already skipped: {folder}. Nothing changed."
+SAY_SKIP_INSIDE = "Already skipped, because it is inside {parent}. Nothing changed."
+SAY_SKIP_NOT_LISTED = "Not on the skip list: {folder}. Nothing changed."
+SAY_SKIP_LOCKED = "The folders to skip are set on the container, so they are changed there, not here."
+SAY_SKIP_BUSY = "A scan or a long fix is running; try again when it is done, so the list and the rows stay in step."
+SAY_SKIP_FIX = "That file is in a folder you skipped, so nothing was changed. Take the folder off the skip list and the next scan judges it again."
+SAY_SKIP_FIX_TWIN = "The library file it would be linked to is in a folder you skipped, so nothing was changed. Take the folder off the skip list and the next scan judges both again."
+SAY_SKIP_TORRENT = "Its torrent also holds files in a folder you skipped, so the torrent is left alone and nothing was changed. Remove the torrent in its client yourself if you mean to (keep its files)."
+SAY_SKIP_TORRENT_ROW = "Its torrent also holds files in a folder you skipped, so Dedupearr leaves the torrent alone. Remove it in its client yourself if you mean to (keep its files)."
+SAY_SKIP_HIDDEN = "This file has another name the last scan did not see, and a folder you skipped is on the same disk, so moving it may free nothing; nothing was changed. Scan again and look at the row once more."
+SKIP_TIED_EV = {"torrent": "its torrent also holds files in a folder the scan skips, so the torrent is left alone", "link": "it may have another name in a folder the scan skips", "import": "it was imported into a folder the scan skips"}
+SKIP_OFFER = {"NOT_IN_PLEX_FOLDER", "OTHER"}   # the rows a "Skip this folder" button is offered on: about a whole folder, not one file
+def split_dirs(value):
+    """'/a/Home,/b/Love, Death & Robots' -> ['/a/Home', '/b/Love, Death & Robots']: a comma starts a new folder only where a / follows it
+    (every folder is a full path), so a comma inside a folder name stays where it is."""
+    return [p.strip() for p in re.split(r",\s*(?=/)", str(value or "")) if p.strip()]
+def norm_skip(p):
+    """One folder of SKIP_DIRS, checked and tidied: a full path, no '..', no doubled, '.' or trailing slash. Raises ValueError in plain words."""
+    p = str(p or "").strip()
+    if not p.startswith("/"): raise ValueError(SAY_SKIP_FULL_PATH)
+    if ".." in p.split("/"): raise ValueError(SAY_SKIP_NO_UP)
+    p = "/" + os.path.normpath(p).lstrip("/")   # '/a//b/./c/' -> '/a/b/c'
+    if p == "/": raise ValueError(SAY_SKIP_NOT_ALL)
+    return p
+def parse_skip(value):
+    """-> (folders, problems): every valid folder once, in the order given, and '<entry>: <why>' for each entry that had to be left out."""
+    out, bad = [], []
+    for p in split_dirs(value):
+        try: n = norm_skip(p)
+        except ValueError as e: bad.append(f"{p}: {e}"); continue
+        if n not in out: out.append(n)
+    return out, bad
+def inside(path, folder):
+    """Is `path` the folder itself or anything below it? On a folder boundary (#34: /downloads is not /downloads2), as text: capitals count."""
+    folder = folder.rstrip("/") or "/"
+    return path == folder or path.startswith(folder if folder == "/" else folder + "/")
+SKIP_DIRS = parse_skip(os.environ.get("SKIP_DIRS", ""))[0]   # refresh_globals() keeps it in step with the Settings tab
+def skipped_folder(path, folders=None):
+    """The skipped folder that holds this path, or '' when none does."""
+    p = os.path.normpath(path) if path else ""
+    return next((f for f in (SKIP_DIRS if folders is None else folders) if p and inside(p, f)), "")
+def holds_skipped(key):
+    """A download client's path (a torrent's file, or a usenet job's folder ending in /) inside a skipped folder, or a job folder that holds one."""
+    p = key.rstrip("/")
+    return bool(skipped_folder(p)) or (key.endswith("/") and any(inside(f, p) for f in SKIP_DIRS))
 RECYCLE_DAYS = int(os.environ.get("RECYCLE_DAYS", "30"))
 MIN_SIZE_MB = int(os.environ.get("MIN_SIZE_MB", "50"))
 HASH_BUDGET_MB = int(os.environ.get("HASH_BUDGET_MB", "20000"))   # full checksums per scan; beyond it duplicates are called "very likely" from the samples
@@ -824,6 +881,7 @@ def db():
     CREATE TABLE IF NOT EXISTS held(id INTEGER PRIMARY KEY AUTOINCREMENT, orig TEXT, held TEXT, size INTEGER, dev INTEGER, ino INTEGER, at REAL, kind TEXT, why TEXT,
         restored REAL, purged REAL, note TEXT);
     CREATE TABLE IF NOT EXISTS merged(path TEXT PRIMARY KEY, twin TEXT, dev INTEGER, ino INTEGER, at REAL, held_id INTEGER);
+    CREATE TABLE IF NOT EXISTS skipped_row(path TEXT PRIMARY KEY, folder TEXT, at REAL, verdict TEXT, file TEXT);
     """)
     if "arrived" not in {r[1] for r in c.execute("PRAGMA table_info(file)")}: c.execute("ALTER TABLE file ADD COLUMN arrived REAL")   # #48: when the file got to where it is
     hcols = {r[1] for r in c.execute("PRAGMA table_info(held)")}
@@ -831,7 +889,8 @@ def db():
     if "torrent" not in hcols: c.execute("ALTER TABLE held ADD COLUMN torrent TEXT")   # D5: the torrent removed with the file, and the one client it was removed from
     if "state" not in hcols: c.execute("ALTER TABLE held ADD COLUMN state TEXT")   # #47: 'moving' while a move is under way (written before the file moves), 'lost' when a cut-short move found the file at neither place; NULL = done
     cols = {r[1] for r in c.execute("PRAGMA table_info(verdict)")}
-    for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT"), ("split", "TEXT")):   # holders: #44, unknown: #43, split: #49
+    for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT"), ("split", "TEXT"),
+                     ("skipped", "TEXT"), ("skip_dir", "TEXT")):   # holders: #44, unknown: #43, split: #49, skipped and skip_dir: #38
         if col not in cols: c.execute(f"ALTER TABLE verdict ADD COLUMN {col} {typ}")
     return c
 
@@ -961,7 +1020,9 @@ def fingerprint(c, row, want_full, budget):
 # ------------------------------------------------------------------------------------------------------------------- scan
 SCANNING = {"on": False, "started": 0, "phase": "", "files": 0}
 def walk(roots):
+    skip = set(SKIP_DIRS); hold = os.path.normpath(HOLDING_DIR)
     for root in roots:
+        if (f := skipped_folder(root)): log(f"scan root {root} is inside the skipped folder {f}, so it is not scanned"); continue   # #38: decided by name, before the disk is asked
         if not os.path.isdir(root): note_error(f"scan root is not a folder: {root}"); continue
         stack = [root]
         while stack:
@@ -973,7 +1034,8 @@ def walk(roots):
                     try:
                         if e.is_symlink(): continue
                         if e.is_dir(follow_symlinks=False):
-                            if os.path.normpath(e.path) != os.path.normpath(HOLDING_DIR): stack.append(e.path)   # the holding bin is not part of the library
+                            n = os.path.normpath(e.path)
+                            if n != hold and n not in skip: stack.append(e.path)   # the holding bin is not part of the library; a skipped folder (#38) is never entered
                             continue
                         if not e.is_file(follow_symlinks=False): continue
                         if os.path.splitext(e.name)[1].lower() not in VIDEO_EXT: continue
@@ -997,6 +1059,7 @@ def scan(c=None, now=None):
     SCANNING.update(on=True, started=now, phase="listing files", files=0)
     try:
         started = now; n = 0; total = 0
+        apply_skip(c, now)   # #38: a skip list changed on the container closes (or brings back) its rows before the walk, so they are remembered for Undo
         purge_holding(c, now)
         c.execute("DELETE FROM file")
         for path, st in walk(SCAN_ROOTS):
@@ -1034,6 +1097,11 @@ def judge(c, now, ctx=None):
         return {"what": a[1], "when": datetime.datetime.fromtimestamp(a[0]).strftime("%Y-%m-%d")} if a else None
     groups = {}
     for r in rows: groups.setdefault((r["dev"], r["ino"]), []).append(r)
+    # #38: skipping a folder must never make a file elsewhere look free. A download with a name this scan did not see, while a skipped folder on the
+    # same disk may hold that name, is tied to it; so is one an arr imported into a skipped folder, and a torrent that also holds files in one.
+    sdev = skip_devs(); tied = {}; skip_hids = set()
+    for k, lst in (clients.items() if SKIP_DIRS else ()):
+        if holds_skipped(k): skip_hids |= {_hid(h) for h in lst if isinstance(h, dict)}
     verdicts = {}   # path -> (code, kind, size, wasted, twin, evidence)
     lib_by_size = {}; lib_by_title = {}
     for r in rows:
@@ -1058,6 +1126,12 @@ def judge(c, now, ctx=None):
     budget = HASH_BUDGET_MB * 1024 * 1024
     for r in rows:
         if r["path"] in verdicts or r["kind"] != "download": continue
+        if sdev and r["dev"] in sdev and r["nlink"] > len(groups[(r["dev"], r["ino"])]):   # #38: its other names may sit in a skipped folder: removing this one would free nothing
+            hs = client_holders(r["path"], clients); ci = holding_longest(hs)
+            ev = f"inode {r['ino']}, link count {r['nlink']}, {len(groups[(r['dev'], r['ino'])])} of its names on this scan; a folder the scan skips is on the same disk and may hold the others"
+            if hs: ev += "; " + " | ".join(client_text(h) for h in hs[:6])
+            extra[r["path"]] = (ci, False, hs, unknown_for(r["path"], ctx)); tied[r["path"]] = {"how": "link"}
+            verdicts[r["path"]] = ("SKIPPED_LINK", "download", r["size"], 0, None, ev); continue
         candidates = sorted((l for l in lib_by_size.get(r["size"], []) if (l["dev"], l["ino"]) != (r["dev"], r["ino"])), key=lambda l: l["path"])   # by name, so the answer never depends on the order the disk lists folders
         code, twin, ev = "DOWNLOAD_UNMATCHED", None, f"inode {r['ino']}, link count {r['nlink']}, no library file of {human(r['size'])}"
         if candidates:
@@ -1083,7 +1157,10 @@ def judge(c, now, ctx=None):
         unk = unknown_for(r["path"], ctx)   # #43: why nobody can say whether it is free, or [] when every client answered
         if any(m["path"] in atrash for m in groups.get((r["dev"], r["ino"]), [])): ev += "; the library copy it was linked to now sits in Auditarr's trash"
         if code in ("DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LOOKALIKE"):   # a lookalike is only a size coincidence: the client and the arr say what the file really is
-            if ai and ai.get("imported"):
+            if ai and ai.get("imported") and (sf := skipped_folder(ai["imported"])):   # #38: imported into a skipped folder: that file is never looked at, so nothing is claimed about it
+                code, twin = "SKIPPED_LINK", ai["imported"]; tied[r["path"]] = {"how": "import"}
+                ev = f"inode {r['ino']}, link count {r['nlink']}, {human(r['size'])}; {ai['app'].capitalize()} imported it on {ai['when']} to {ai['imported']}, which is in the skipped folder {sf}, so the two are not compared"
+            elif ai and ai.get("imported"):
                 gone = not os.path.exists(ai["imported"])
                 if code == "LOOKALIKE": twin, ev = None, f"inode {r['ino']}, link count {r['nlink']}, {human(r['size'])}"   # a lookalike is a size coincidence: the arr says which library file this was, never a stranger of the same size
                 code, twin = "LEFTOVER", twin or ai["imported"]
@@ -1103,7 +1180,8 @@ def judge(c, now, ctx=None):
         if hs: ev += "; " + " | ".join(client_text(h) for h in sorted(hs, key=lambda h: h is not ci)[:6]) + (f" (and {len(hs) - 6} more)" if len(hs) > 6 else "")
         elif not unk: ev += "; " + client_text(None)
         if unk: ev += f"; not known whether {'another' if hs else 'a'} download client holds it: " + "; ".join(w for w, _ in unk)
-        extra[r["path"]] = (ci, not unk and all(seeding_done(h) for h in hs), hs, unk)   # free only when every client answered and every holder is past the rule
+        extra[r["path"]] = (ci, code != "SKIPPED_LINK" and not unk and all(seeding_done(h) for h in hs), hs, unk)   # free only when every client answered and every holder is past the rule
+        if code != "SKIPPED_LINK" and any(_hid(h) in skip_hids for h in hs): tied[r["path"]] = {"how": "torrent", "client": str((ci or {}).get("client") or "")}   # #38: its torrent also holds files in a skipped folder
         verdicts[r["path"]] = (code, "download", r["size"], r["size"] if code in ("DUPLICATE_COPY", "DUPLICATE_HEADER", "DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LEFTOVER", "ORPHAN") else 0, twin, ev)
     # 3. everything else. P2.5: with a complete answer from Plex, a library file Plex cannot show is named. Only a file that would otherwise be
     # "Only copy" gets a Plex verdict; a real copy or a library twin keeps its verdict and gains the Plex fact as evidence. Downloads, bins and
@@ -1131,19 +1209,21 @@ def judge(c, now, ctx=None):
             old = days > RECYCLE_DAYS
             verdicts[r["path"]] = ("BIN_OLD" if old else "BIN_RECENT", "recycle", r["size"], r["size"] if old else 0, None, f"in the bin for {days} days (counted from when it got there, not from the file's own date), rule is {RECYCLE_DAYS}")
         else: verdicts[r["path"]] = ("OTHER", "other", r["size"], 0, None, "folder name gives no hint whether this is library, downloads or a recycle bin; add it to LIBRARY_DIRS, DOWNLOAD_DIRS or RECYCLE_DIRS")
+    skipdir = skip_offer(verdicts, px)   # #38: the folder a "Skip this folder" button on the row would skip
     # write back, keeping first_seen
     seen = set(verdicts); merged = {r["path"]: dict(r) for r in c.execute("SELECT * FROM merged")}
     for path, (code, kind, size, wasted, twin, ev) in verdicts.items():
         ci, rem, hs, unk = extra.get(path, (None, True, [], [])); cat = category_of(path, ctx, twin if code in TWIN_IS_EVIDENCE else None, ci, imports.get(path))
         sp = merged.get(path) if code == "DUPLICATE_COPY" else None; sp = sp if sp and sp["twin"] == twin else None   # #49: a pair Dedupearr merged that is two files again
         if sp: ev += f"; Dedupearr merged this pair on {datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d} (one file, inode {sp['ino']}), and it is two files again"
-        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr,holders,unknown,split) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        if path in tied and code in FIXABLE: ev += f"; {SKIP_TIED_EV[tied[path]['how']]}"
+        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr,holders,unknown,split,skipped,skip_dir) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                      ON CONFLICT(path) DO UPDATE SET code=excluded.code,title=excluded.title,kind=excluded.kind,size=excluded.size,wasted=excluded.wasted,
                      twin=excluded.twin,evidence=excluded.evidence,last_seen=excluded.last_seen,client=excluded.client,removable=excluded.removable,category=excluded.category,queue=excluded.queue,auditarr=excluded.auditarr,
-                     holders=excluded.holders,unknown=excluded.unknown,split=excluded.split""",
+                     holders=excluded.holders,unknown=excluded.unknown,split=excluded.split,skipped=excluded.skipped,skip_dir=excluded.skip_dir""",
                   (path, code, friendly_title(path), kind, size, wasted, twin, ev, now, now, json.dumps(ci) if ci else None, 1 if rem else 0, cat, json.dumps(extra_q[path]) if path in extra_q else None, json.dumps(extra_a[path]) if path in extra_a else None,
                    json.dumps(hs) if len(hs) > 1 else None, json.dumps({"why": "; ".join(w for w, _ in unk), "short": unk[0][1] + (" and more" if len(unk) > 1 else "")}) if unk else None,
-                   json.dumps({"at": sp["at"], "ino": sp["ino"]}) if sp else None))
+                   json.dumps({"at": sp["at"], "ino": sp["ino"]}) if sp else None, json.dumps(tied[path]) if path in tied else None, skipdir.get(path)))
     for r in c.execute("SELECT path FROM verdict").fetchall():
         if r["path"] not in seen: c.execute("DELETE FROM verdict WHERE path=?", (r["path"],))
     c.commit()
@@ -1155,7 +1235,7 @@ LABEL = {"REAL_COPY": "Real copy", "LIBRARY_ONLY": "Only copy", "LIBRARY_TWIN": 
          "LEFTOVER": "Leftover from an upgrade", "ORPHAN": "Orphan", "SEEDING_ONLY": "Seeding only", "DOWNLOADING": "Still downloading", "AWAITING_IMPORT": "Waiting for import",
          "EXTRA": "Extra, not library",
          "BIN_OLD": "Old recycle-bin file", "BIN_RECENT": "In the recycle bin", "AUDITARR_BIN": "In Auditarr's trash", "OTHER": "Unsorted folder",
-         "NOT_IN_PLEX_FOLDER": "Outside Plex's folders", "NOT_IN_PLEX": "Plex does not show it"}
+         "NOT_IN_PLEX_FOLDER": "Outside Plex's folders", "NOT_IN_PLEX": "Plex does not show it", "SKIPPED_LINK": "Tied to a skipped folder"}
 # P2.5: "Outside Plex's folders" needs you, because it is never one file: a whole folder is invisible in Plex until a person adds it to a Plex
 # library (or says, with Ignore, that it is meant to be). "Plex does not show it" does not: one unmatched name or one trailer is a note to read
 # when you wonder where a film went, not a decision, and counting each one would bury the files that do cost space. Neither is waste.
@@ -1231,7 +1311,10 @@ def _sentence(v):
     if code == "REAL_COPY": return "One file with two names: the library and the download folder share it, so seeding costs no extra space."
     if code == "LINKED_SEED": return f"This is the download-folder name of the library file {t}. Same file, no extra space."
     if code == "LIBRARY_ONLY": return "One copy, in the library. Nothing to do."
-    if code == "NOT_IN_PLEX_FOLDER": return "In your library, but in a folder no Plex library looks in, so Plex never shows it. Add this folder to a Plex library, or move the file into a folder Plex already has, and it appears. No space is wasted; press Ignore if this folder is meant to stay out of Plex."
+    if code == "NOT_IN_PLEX_FOLDER": return ("In your library, but in a folder no Plex library looks in, so Plex never shows it. Add this folder to a Plex library, or move the file into a folder Plex already has, and it appears. No space is wasted; "
+                                             + ("press Ignore if this folder is meant to stay out of Plex." if not v.get("skip_dir") else "if this folder is meant to stay out of Plex, add it to the folders to skip on the container." if group_locked("SKIP_DIRS") else "press Skip this folder if it is meant to stay out of Plex."))
+    if code == "SKIPPED_LINK" and twin: return f"An arr imported this download into a folder you skipped (as {t}), so Dedupearr does not compare the two. It is not counted as waste and nothing is offered for it. Take the folder off the skip list and the next scan judges it again."
+    if code == "SKIPPED_LINK": return "This download has another name the scan does not see, most likely in a folder you skipped, so removing it would free no space. It is not counted as waste and nothing is offered for it. Take the folder off the skip list and the next scan judges it again."
     if code == "NOT_IN_PLEX":
         xk = extra_kind(v.get("path") or ""); xk = xk if xk.startswith(("an extra", "an opening")) else ""   # only what Plex files under its film or show
         return ("In a folder Plex looks in, but Plex does not show this file. " + (f"The name says it is {xk}, which Plex does not list on its own, so that is expected. " if xk else "Usually Plex cannot match the name, or has not scanned since the file arrived. ")
@@ -1249,7 +1332,7 @@ def _sentence(v):
     if code == "DOWNLOAD_OTHER_RELEASE": return f"Nothing identical in the library, but it holds a different release of the same title: {t}. If that one is the keeper, this download is a leftover from an upgrade and can go once seeding is done. {size} to get back.{tail}"
     if code == "BIN_OLD": return f"In a recycle bin longer than your {RECYCLE_DAYS}-day rule. Emptying it would free {size}."
     if code == "BIN_RECENT": return f"In a recycle bin, within your {RECYCLE_DAYS}-day rule. It will show up here when the rule runs out."
-    return "Not inside a folder I recognise as library, downloads or a recycle bin. Name the folder in the settings and it will be judged on the next scan."
+    return "Not inside a folder I recognise as library, downloads or a recycle bin. Name the folder in the settings and it will be judged on the next scan." + (" Or press Skip this folder to leave it alone." if v.get("skip_dir") and not group_locked("SKIP_DIRS") else "")
 
 # -------------------------------------------------------------------------------------------------------------- fixes (phase 3)
 FIXABLE = {"DUPLICATE_COPY": "relink", "DUPLICATE_HEADER": "remove", "DOWNLOAD_OTHER_RELEASE": "remove", "LEFTOVER": "remove", "ORPHAN": "bin", "BIN_OLD": "empty"}
@@ -1263,6 +1346,8 @@ def plan_fix(v):
     code = v["code"]; ci = _j(v, "client"); hs = _j(v, "holders") or ([ci] if ci else [])
     kind = FIXABLE.get(code)
     if not kind: return None, ["Nothing to fix here: this file is fine or needs no change."], 0
+    if (no := skip_refusal(v["path"], v.get("twin") if kind == "relink" else None)): return None, [no], 0   # #38: a skipped folder is never the source or the target of a fix
+    if kind == "remove" and (_j(v, "skipped") or {}).get("how") == "torrent": return None, [SAY_SKIP_TORRENT_ROW], 0
     if (unk := _j(v, "unknown")) and v.get("kind", "download") == "download": return None, [unknown_sentence(unk, bool(hs))], 0   # #43: not known is not free; no fix, not even a plan
     if kind == "relink" and ci and not ci.get("finished"): return None, ["The client is still downloading this file, so it is left alone."], 0   # a relink keeps the client seeding, so it does not wait for the seeding rule
     if not v.get("removable", True) and kind == "remove": return None, [holders_sentence(hs)], 0
@@ -1356,6 +1441,7 @@ def hold_file(c, path, kind, why, now=None, link_to=None):
     """Move one file into the holding bin after checking it is still the file the scan judged. Returns (code, obj). Nothing is ever deleted here.
     Refused while Auditarr is changing the same file. link_to (a relink): the library file takes the file's name in the same step."""
     if not under_roots(path): return 400, {"error": "that file is outside the folders Dedupearr scans"}
+    if (no := skip_refusal(path, link_to)): return 409, {"error": no}   # #38: by name, before the lock looks at the disk (#30)
     f = c.execute("SELECT path FROM file WHERE path=?", (path,)).fetchone()   # the lock looks at the disk too, so it only ever gets a path the scan recorded (CodeQL #13)
     if not f: return 409, {"error": "the last scan has no record of that file, so nothing was moved; scan again and look at the row once more"}
     path = f["path"]
@@ -1375,6 +1461,8 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
     except FileNotFoundError: return 409, {"error": "the file is no longer there; the next scan drops the row"}
     if not stat_regular(st): return 400, {"error": "that is not a plain file, so it is left alone"}
     if (st.st_dev, st.st_ino, st.st_size) != (f["dev"], f["ino"], f["size"]): return 409, {"error": "the file changed since the last scan, so nothing was moved; scan again and look at the row once more"}
+    if SKIP_DIRS and st.st_nlink > c.execute("SELECT COUNT(*) FROM file WHERE dev=? AND ino=?", (st.st_dev, st.st_ino)).fetchone()[0] and st.st_dev in skip_devs():
+        return 409, {"error": SAY_SKIP_HIDDEN}   # #38: a name the scan cannot see, perhaps in a skipped folder: what is true now, not last night
     dest = hold_target(path, now)
     if os.path.lexists(dest): return 409, {"error": "the holding bin already holds a file at that place; nothing was moved"}
     try:
@@ -1623,6 +1711,7 @@ def remove_fix(c, v, steps, now=None, fresh=None):
         cur = mine_all[0]; cfg = fresh["cfg"].get(cur.get("cid"))   # D5: the client that holds it, not the first of its kind
         if no_remove_call(cur): return 409, {"error": no_remove_sentence(cur)}   # (a torrent changed_now let through is past the rule: it asked every holder just now)
         mine = [p for p, lst in fresh["holders"].items() if any(_hid(h) == _hid(cur) for h in lst)]
+        if any(holds_skipped(p) for p in mine): return 409, {"error": SAY_SKIP_TORRENT}   # #38: what the client says now, not last night
         if (sh := [p for p in mine if len({_hid(h) for h in fresh["holders"][p]}) > 1 or unseen_match(p, fresh["unseen_files"], fresh["unseen_dirs"])]):
             return 409, {"error": f"Another torrent may also hold {len(sh)} file{'s' if len(sh) != 1 else ''} of the torrent '{cur['name']}' (cross-seeding), so nothing was changed. Remove that one in its client first (keep its files)."}
         others = [p for p in mine if p != path and os.path.exists(p) and os.path.getsize(p) >= MIN_SIZE_MB * 1024 * 1024]
@@ -1654,6 +1743,7 @@ def relink_fix(c, v, steps, now=None, tick=None, fresh=None):
     """P3.3: the download is a second copy of a library file. Compare every byte, move the copy to the holding bin, put a hardlink to the library
     file at its name (the client keeps seeding the same bytes), check the two names are one file. Any failure puts the copy back. Returns (code, obj).
     Both files stay locked for the whole fix, so Auditarr never rewrites the library file while it is being compared and linked."""
+    if (no := skip_refusal(v["path"], v.get("twin"))): return 409, {"error": no}   # #38: before either file is locked
     toks = []
     try:
         for p in (v["path"], v.get("twin") or ""): toks.append(lock_take(p, "making two copies one file"))
@@ -1742,6 +1832,7 @@ def ui_fix(c, path, background=False, fresh=None):
     r = c.execute("SELECT * FROM verdict WHERE path=?", (path,)).fetchone()
     if not r: return 404, {"error": "that file is not in the last scan"}
     v = dict(r); v["removable"] = bool(v.get("removable"))
+    if (no := skip_refusal(v["path"], v.get("twin") if v["code"] in TWIN_IS_EVIDENCE else None)): return 409, {"error": no}   # #38: by name, before any plan
     kind, steps, frees = plan_fix(v)
     if not kind: return 400, {"error": steps[0]}
     if kind == "remove":   # a torrent with several files goes as a whole: say so in the plan, and say why not when it cannot
@@ -1825,6 +1916,9 @@ def state(c):
         v["wait"] = seed_wait(v.get("client") if isinstance(v.get("client"), dict) else None) if v["needs_you"] and not v["fixable"] and v["code"] in FIXABLE else ""   # why there is no button yet
         if unk and v["needs_you"] and v["code"] in FIXABLE: v["wait"] = f"Not known yet · {str(unk.get('short') or 'a client was not heard from')[:80]}"
         if v["fix_kind"] == "remove" and no_remove_call(ci): v["fixable"] = False; v["fix_kind"] = ""; v["bulk"] = False; v["wait"] = f"Remove it in {ci['client']} first (keep its files)"
+        tie = _j(v, "skipped"); v["skipped"] = tie if isinstance(tie, dict) else None; v["skip_dir"] = v.get("skip_dir") or ""   # #38
+        if v["fixable"] and ((v["fix_kind"] == "remove" and (v["skipped"] or {}).get("how") == "torrent") or skip_refusal(v["path"], v["twin"] if v["code"] in TWIN_IS_EVIDENCE else None)):
+            v["fixable"] = False; v["fix_kind"] = ""; v["bulk"] = False; v["wait"] = "Tied to a folder you skipped"
         if v["fix_kind"] == "remove" and n_tor > 1: v["fixable"] = False; v["fix_kind"] = ""; v["bulk"] = False; v["wait"] = f"Shared by {n_tor} torrents · remove them in {' and '.join(sorted({str(h.get('client')) for h in hs}))} first (keep the files)"   # #44
         items.append(v)
     packs = {}
@@ -1861,7 +1955,7 @@ def state(c):
             "library_bytes": library_bytes, "library_h": human(library_bytes), "reclaim_bytes": reclaim, "reclaim_h": human(reclaim),
             "decide_bytes": decide, "decide_h": human(decide), "now_bytes": now_bytes, "now_h": human(now_bytes), "lead": lead, "labels": {k: lab for k, lab in LABEL.items() if k not in PLEX_CODES or PLEX_URL or counts.get(k)}, "items": items, "log": LOG[-40:],
             "categories": [dict(cc, wasted_h=human(cc["wasted"])) for cc in cats.values() if cc["files"]],
-            "clients": client_status(), "auditarr": dict(auditarr_status()), "plex": px_st, "seed_rule": {"ratio": SEED_MIN_RATIO, "days": SEED_MIN_DAYS, "rule": SEED_RULE}, "fix_mode": FIX_MODE, "live_kinds": sorted(LIVE_KINDS), "fixing": dict(FIXING), "holding_dir": HOLDING_DIR, "holding": holding(c), "nightly_bot": nightly_bot()}
+            "clients": client_status(), "auditarr": dict(auditarr_status()), "plex": px_st, "seed_rule": {"ratio": SEED_MIN_RATIO, "days": SEED_MIN_DAYS, "rule": SEED_RULE}, "fix_mode": FIX_MODE, "live_kinds": sorted(LIVE_KINDS), "fixing": dict(FIXING), "holding_dir": HOLDING_DIR, "holding": holding(c), "nightly_bot": nightly_bot(), "skip": skip_info(c)}
 
 def nightly_bot():
     """The nightly page bot's last report (written by the server's user script into CONFIG_DIR/uibot.json): passed/total/failed, the bot's build and the page's build."""
@@ -1894,6 +1988,11 @@ def about(c):
     px = plex_status()
     if px: health.append({"level": "ok", "text": f"Plex: {px['note']}."} if px["ok"] else {"level": "warn", "text": f"Plex could not be read: {px['note']}. Nothing is said about Plex until that is solved."})
     for n in discovery()["notes"]: health.append({"level": "ok", "text": n})
+    sk = skip_info(c)   # #38: a skipped folder is always said, so a skip is never invisible
+    if sk["folders"] or sk["left_out"]:
+        said = [f"{f['path']} ({_rows(f['rows'])} left the list)" + (f": {f['note']}" if f["note"] else "") for f in sk["folders"]]
+        health.append({"level": "warn" if any(f["note"] for f in sk["folders"]) or sk["left_out"] else "ok", "text": (((f"The scan skips {len(said)} folders, and nothing in them is judged or fixed: " if len(said) != 1 else "The scan skips 1 folder, and nothing in it is judged or fixed: ") + "; ".join(said) + "." if said else "")
+                       + (f" Left out of the folders to skip on the container: {'; '.join(sk['left_out'])}" if sk["left_out"] else "")).strip()})
     if not any(c["url"] for c in CLIENTS.values()) and not any(a["url"] for a in ARRS.values()): health.append({"level": "warn", "text": "No download client or arr is connected, so downloads without a match stay undecided. Connect Sonarr or Radarr (SONARR_URL / RADARR_URL) and Dedupearr finds their download clients itself; see the README."})
     elif not client_status() and last: health.append({"level": "ok", "text": "Clients and arrs are configured; they are asked on the next scan."})
     health.append({"level": "ok", "text": {"off": "Fixes are switched off.", "dryrun": "Fixes run as a dry run: every 'Preview fix' shows the exact steps and nothing is moved, linked or deleted.", "on": "Fixes are on: files move to the holding bin first and can be undone for %d days." % HOLD_DAYS}.get(FIX_MODE, FIX_MODE)})
@@ -1902,7 +2001,7 @@ def about(c):
     return {"app": APP, "tagline": TAGLINE, "version": VERSION, "revision": REVISION, "phase": PHASE, "health": health,
             "settings": {"SCAN_ROOTS": SCAN_ROOTS, "LIBRARY_DIRS": LIBRARY_DIRS, "DOWNLOAD_DIRS": DOWNLOAD_DIRS, "RECYCLE_DIRS": RECYCLE_DIRS,
                          "RECYCLE_DAYS": RECYCLE_DAYS, "MIN_SIZE_MB": MIN_SIZE_MB, "HASH_BUDGET_MB": HASH_BUDGET_MB, "SCAN_TIME": SCAN_TIME,
-                         "SEED_MIN_RATIO": SEED_MIN_RATIO, "SEED_MIN_DAYS": SEED_MIN_DAYS, "SEED_RULE": SEED_RULE, "CLIENT_PATH_MAP": CLIENT_PATH_MAP, "PLEX_PATH_MAP": PLEX_PATH_MAP, "FIX_MODE": FIX_MODE, "HOLDING_DIR": HOLDING_DIR, "HOLD_DAYS": HOLD_DAYS,
+                         "SEED_MIN_RATIO": SEED_MIN_RATIO, "SEED_MIN_DAYS": SEED_MIN_DAYS, "SEED_RULE": SEED_RULE, "SKIP_DIRS": SKIP_DIRS, "CLIENT_PATH_MAP": CLIENT_PATH_MAP, "PLEX_PATH_MAP": PLEX_PATH_MAP, "FIX_MODE": FIX_MODE, "HOLDING_DIR": HOLDING_DIR, "HOLD_DAYS": HOLD_DAYS,
                          "connections": {**{a: (c["url"] or "not set") for a, c in ARRS.items()}, **{n: (c["url"] or "not set") for n, c in CLIENTS.items()}, "Auditarr": AUDITARR_URL or "not set", "Plex": PLEX_URL or "not set"}},
             "runs": [dict(r) for r in c.execute("SELECT * FROM run ORDER BY id DESC LIMIT 30")], "log": LOG[-60:], "errors": errors_recent()[-30:],
             "links": {"source": "https://github.com/chrizantoz/dedupearr", "auditarr": "https://github.com/chrizantoz/auditarr"}}
@@ -2147,6 +2246,7 @@ SETTABLE = {   # name -> (group, kind, default, label, hint)
     "LIBRARY_HINTS": ("rules", "words", _HINT_DEFAULTS["LIBRARY_HINTS"], "Folder names that mean library", "A folder with one of these names, anywhere in the path, is library. Separated by commas."),
     "DOWNLOAD_HINTS": ("rules", "words", _HINT_DEFAULTS["DOWNLOAD_HINTS"], "Folder names that mean downloads", "Separated by commas."),
     "RECYCLE_HINTS": ("rules", "words", _HINT_DEFAULTS["RECYCLE_HINTS"], "Folder names that mean a recycle bin", "These win over the two lists above. Separated by commas."),
+    "SKIP_DIRS": ("rules", "skipdirs", "", "Folders the scan skips", "Full paths, separated by commas, such as /data/media/home-videos. Nothing inside them is scanned, judged or fixed. For a folder you keep out of Plex on purpose; Skip this folder on a row adds one."),
 }
 CONN_GROUPS = {"Sonarr": ["SONARR_URL", "SONARR_APIKEY"], "Radarr": ["RADARR_URL", "RADARR_APIKEY"], "Whisparr": ["WHISPARR_URL", "WHISPARR_APIKEY"], "Sportarr": ["SPORTARR_URL", "SPORTARR_APIKEY"],
                "Lidarr": ["LIDARR_URL", "LIDARR_APIKEY"], "Deluge": ["DELUGE_URL", "DELUGE_PASSWORD"], "NZBGet": ["NZBGET_URL", "NZBGET_USER", "NZBGET_PASSWORD"], "qBittorrent": ["QBIT_URL", "QBIT_USER", "QBIT_PASSWORD"],
@@ -2190,6 +2290,10 @@ def validate_setting(name, value):
             if not d_.startswith("/") or "/.." in d_ + "/" or not any(d_ == r or d_.startswith(r.rstrip("/") + "/") for r in SCAN_ROOTS): raise ValueError(f"{label}: {d_} is not a folder inside the scanned folders ({', '.join(SCAN_ROOTS)})")
             out.append(d_)
         return ",".join(dict.fromkeys(out))
+    if kind == "skipdirs":   # #38: any full path is taken; one outside the scanned folders is said on the page, not refused (it simply skips nothing)
+        out, bad = parse_skip(v)
+        if bad: raise ValueError(f"{label}: {bad[0]}")
+        return ",".join(out)
     if kind == "words":
         ws = [x.strip().lower() for x in v.split(",") if x.strip()]
         if not ws: raise ValueError(f"{label}: keep at least one name; 'Use the default' brings the usual list back")
@@ -2206,6 +2310,7 @@ def refresh_globals():
     g["SEED_MIN_RATIO"] = float(val("SEED_MIN_RATIO") or 1.0); g["SEED_MIN_DAYS"] = float(val("SEED_MIN_DAYS") or 14); g["SEED_RULE"] = (val("SEED_RULE") or "auto").lower()
     for n in ("LIBRARY_DIRS", "DOWNLOAD_DIRS", "RECYCLE_DIRS"): g[n] = [x.strip().rstrip("/") for x in val(n).split(",") if x.strip()]
     for n in _HINT_DEFAULTS: g[n] = [x.strip().lower().rstrip("/") for x in (val(n) or _HINT_DEFAULTS[n]).split(",") if x.strip()]
+    g["SKIP_DIRS"] = parse_skip(val("SKIP_DIRS"))[0]   # #38: an entry of the container's list that is not a usable folder is left out and named on the page
     for app in ARRS: ARRS[app].update(url=val(f"{app.upper()}_URL").rstrip("/"), key=val(f"{app.upper()}_APIKEY"))
     for kind, names in CONN_GROUPS.items():
         if kind not in CLIENTS: continue
@@ -2228,14 +2333,17 @@ def settings_view():
         v, src = setting(name)
         items.append({"name": name, "group": group, "kind": kind, "label": label, "hint": hint, "default": default, "source": src, "locked": group_locked(name),
                       "value": "" if kind == "secret" else v, "saved": bool(v) if kind == "secret" else None})
+        if kind == "skipdirs": items[-1]["notes"] = [f"{f}: {n}" for f in SKIP_DIRS if (n := skip_note(f))] + [f"Left out: {b}" for b in parse_skip(v)[1]]   # #38: said where the list is edited
     return {"items": items, "groups": list(CONN_GROUPS), "fixed": {"FIX_MODE": FIX_MODE, "SCAN_ROOTS": SCAN_ROOTS, "HOLD_DAYS": HOLD_DAYS}}
-def save_settings(c, body, who):
-    """POST /api/settings {"set": {name: value}, "reset": [names]} -> (code, obj). Values set on the container are refused by name."""
+def save_settings(c, body, who, record=True):
+    """POST /api/settings {"set": {name: value}, "reset": [names]} -> (code, obj). Values set on the container are refused by name.
+    A change to the folders the scan skips (#38) closes or brings back their rows at once; record=False when /api/skip writes its own line."""
     changes = body.get("set") if isinstance(body.get("set"), dict) else {}; reset = body.get("reset") if isinstance(body.get("reset"), list) else []
     unknown = [k for k in list(changes) + reset if k not in SETTABLE]
     if unknown: return 400, {"error": f"not a setting this page can change: {', '.join(map(str, unknown))[:200]}"}
     locked = [k for k in list(changes) + reset if group_locked(k)]
     if locked: return 409, {"error": f"{SETTABLE[locked[0]][3]}{' of ' + SETTABLE[locked[0]][0][5:] if SETTABLE[locked[0]][0].startswith('conn:') else ''} is set on the container, so it is changed there, not here"}
+    if "SKIP_DIRS" in list(changes) + reset and (SCANNING["on"] or FIXING["path"]): return 409, {"error": SAY_SKIP_BUSY}
     new = dict(SETTINGS)
     try:
         for k, v in changes.items():
@@ -2252,8 +2360,117 @@ def save_settings(c, body, who):
                 if SETTABLE[n][1] == "secret" and n not in changes: new.pop(n, None)
     old = dict(SETTINGS); kv_set(c, "settings", json.dumps(new)); load_settings(c)
     changed = sorted(k for k in set(new) | set(old) if new.get(k) != old.get(k))   # names only: a password never reaches the log
-    record_action(c, "on", "settings", "settings", f"by {who or 'the page'}", "changed: " + ", ".join(changed)[:400] if changed else "nothing changed")
-    return 200, {"ok": True, "note": ("Saved. The next scan uses it" + ("; press Scan now to see the change." if any(SETTABLE[k][0] == "rules" for k in changed) else ".")) if changed else "Nothing changed.", "settings": settings_view()}
+    closed, back = apply_skip(c) if "SKIP_DIRS" in changed else (0, 0)
+    if record: record_action(c, "on", "settings", "settings", f"by {who or 'the page'}", "changed: " + ", ".join(changed)[:400] if changed else "nothing changed")
+    rules = [k for k in changed if SETTABLE[k][0] == "rules" and k != "SKIP_DIRS"]
+    note = (("Saved. The next scan uses it" + ("; press Scan now to see the change." if rules else ".")) if set(changed) - {"SKIP_DIRS"} else "Saved.") if changed else "Nothing changed."
+    if "SKIP_DIRS" in changed: note += f" Skipped folders: {_rows(closed)} left the list" + (f", {_rows(back)} came back" if back else "") + "."
+    return 200, {"ok": True, "note": note, "settings": settings_view(), "closed": closed, "back": back}
+def _rows(n): return f"{n} row{'s' if n != 1 else ''}"
+# ---------------------------------------------------------------------------------------------- folders the scan skips (#38)
+def scan_roots(): return sorted({os.path.normpath(r) for r in SCAN_ROOTS if str(r).strip()}, key=len, reverse=True)   # deepest first
+def skip_note(folder):
+    """What is worth saying about one skipped folder, or '' when it simply works: it holds a whole scanned folder, lies outside every scanned
+    folder (the scan never looks there anyway), or is not there at all."""
+    roots = scan_roots(); p = os.path.normpath(folder)
+    if (whole := next((r for r in sorted(roots) if inside(r, p)), None)): return SAY_SKIP_WHOLE_ROOT.format(root=whole)
+    for r in roots:
+        if p.startswith(r.rstrip("/") + "/"): return "" if os.path.isdir(p) else SAY_SKIP_MISSING   # the disk is asked only about a path inside a scanned folder
+    return SAY_SKIP_OUTSIDE
+def skip_devs():
+    """#38: the disks that hold a skipped folder the scan would otherwise look in. A download with a name this scan did not see, on one of
+    these disks, may have it in the skipped folder: removing that download would free nothing. A folder outside every scanned folder changes nothing."""
+    out = set(); roots = scan_roots()
+    for f in SKIP_DIRS:
+        if not any(inside(f, r) or inside(r, f) for r in roots): continue
+        try: out.add(os.stat(f).st_dev)   # the folder itself, never what is inside it
+        except OSError: pass
+    return out
+def skip_offer(verdicts, px=None):
+    """#38: for each row about a whole folder (outside Plex's folders, or a folder no name explains), the folder its "Skip this folder" button
+    skips: the highest folder below the scanned folder that holds files of the row's kind only (a library folder holds no downloads or recycle
+    bins), none of Plex's folders, and neither the holding bin nor the lock folder. -> {path: folder}. A file straight in a scanned folder gets
+    none: skipping a whole scanned folder is done with SCAN_ROOTS."""
+    want = sorted(p for p, v in verdicts.items() if v[0] in SKIP_OFFER)
+    if not want: return {}
+    roots = scan_roots(); root_of = lambda p: next((r for r in roots if inside(p, r)), "")
+    kinds = {}   # folder -> the kinds of file below it
+    for p, v in verdicts.items():
+        r = root_of(p); d = os.path.dirname(p)
+        while len(d) > len(r):
+            k = kinds.setdefault(d, set())
+            if v[1] in k: break   # the folders above already know this kind
+            k.add(v[1]); d = os.path.dirname(d)
+    keep = [f for f, _ in ((px or {}).get("folders") or [])] + [f for f, _ in ((px or {}).get("unread") or [])] + [os.path.normpath(HOLDING_DIR), os.path.normpath(LOCK_DIR)]
+    out = {}; ok = {}
+    for p in want:
+        r = root_of(p); chain = []; d = os.path.dirname(p)
+        if not r: continue
+        while len(d) > len(r): chain.append(d); d = os.path.dirname(d)
+        for d in reversed(chain):   # from the top down: the first folder that holds nothing of another kind
+            if kinds.get(d) != {verdicts[p][1]}: continue
+            if d not in ok: ok[d] = not any(inside(k, d) for k in keep)
+            if ok[d]: out[p] = d; break
+    return out
+def apply_skip(c, now=None):
+    """#38: make the rows match the skip list at once. A newly skipped folder's rows close, and are kept aside, so taking the folder off the list
+    brings back exactly those rows: each one whose file is still the same file (same disk, inode and size). -> (closed, back)."""
+    now = now or time.time()
+    try: was = json.loads(kv_get(c, "skip_applied") or "[]")
+    except ValueError: was = []
+    if was == list(SKIP_DIRS): return 0, 0   # nothing changed since the rows were last put in step
+    closed = back = 0
+    for r in c.execute("SELECT * FROM skipped_row").fetchall():   # 1. folders taken off the list: their rows come back
+        if (f := skipped_folder(r["path"])):
+            if f != r["folder"]: c.execute("UPDATE skipped_row SET folder=? WHERE path=?", (f, r["path"]))   # still inside another skipped folder
+            continue
+        c.execute("DELETE FROM skipped_row WHERE path=?", (r["path"],))
+        try: fr, vr = json.loads(r["file"] or "null"), json.loads(r["verdict"] or "null"); st = os.lstat(r["path"])
+        except (ValueError, OSError): continue   # gone since: the next scan says what is there now
+        if not isinstance(vr, dict) or not stat_regular(st) or (isinstance(fr, dict) and (st.st_dev, st.st_ino, st.st_size) != (fr.get("dev"), fr.get("ino"), fr.get("size"))): continue   # changed while skipped: judged afresh by the next scan
+        for table, row in (("file", fr), ("verdict", vr)):
+            if not isinstance(row, dict): continue
+            have = {x[1] for x in c.execute(f"PRAGMA table_info({table})")}; cols = [k for k in row if k in have]   # only columns this build has (a row kept by an older build)
+            c.execute(f"INSERT OR IGNORE INTO {table}({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [row[k] for k in cols])
+        back += 1
+    if SKIP_DIRS:   # 2. newly skipped folders: their rows leave the list now, not at the next scan
+        files = {r["path"]: dict(r) for r in c.execute("SELECT * FROM file")}
+        for r in c.execute("SELECT * FROM verdict").fetchall():
+            if not (f := skipped_folder(r["path"])): continue
+            c.execute("INSERT OR REPLACE INTO skipped_row(path,folder,at,verdict,file) VALUES(?,?,?,?,?)", (r["path"], f, now, json.dumps(dict(r)), json.dumps(files.get(r["path"]))))
+            c.execute("DELETE FROM verdict WHERE path=?", (r["path"],)); closed += 1
+        for p in files:
+            if skipped_folder(p): c.execute("DELETE FROM file WHERE path=?", (p,))
+    kv_set(c, "skip_applied", json.dumps(list(SKIP_DIRS))); c.commit()
+    if closed or back: log(f"skipped folders: {closed} row(s) left the list, {back} came back")
+    return closed, back
+def skip_info(c):
+    """#38: the skip list for the page, Setup and About: every folder, what is worth saying about it, how many rows it took off the list, and the
+    entries of the container's SKIP_DIRS that could not be used. Never hidden: a skip nobody sees would look like files that vanished."""
+    raw, src = setting("SKIP_DIRS"); n = {r["folder"]: r["n"] for r in c.execute("SELECT folder, COUNT(*) AS n FROM skipped_row GROUP BY folder")}
+    return {"folders": [{"path": f, "note": skip_note(f), "rows": n.get(f, 0)} for f in SKIP_DIRS], "locked": group_locked("SKIP_DIRS"), "source": src, "left_out": parse_skip(raw)[1]}
+def skip_refusal(path, twin=None):
+    """#38: why a fix may not touch this file (or the file it would be linked to), or ''. Asked by name, before any lock or look at the disk."""
+    if skipped_folder(path): return SAY_SKIP_FIX
+    if twin and skipped_folder(twin): return SAY_SKIP_FIX_TWIN
+    return ""
+def ui_skip(c, body, who=""):
+    """POST /api/skip {"folder": "/data/media/home-videos", "remove": false}: put a folder on the skip list, or take it off (Undo). Saved like the
+    Settings tab; its rows close at once or come back. -> (code, obj)"""
+    if group_locked("SKIP_DIRS"): return 409, {"error": SAY_SKIP_LOCKED}
+    try: folder = norm_skip(body.get("folder") if isinstance(body.get("folder"), str) else "")
+    except ValueError as e: return 400, {"error": str(e)}
+    remove = body.get("remove") is True; cur = list(SKIP_DIRS); same = {"folder": folder}
+    if remove and folder not in cur: return 200, {"ok": True, "changed": False, "note": SAY_SKIP_NOT_LISTED.format(folder=folder), **same, "skip": skip_info(c)}
+    if not remove and folder in cur: return 200, {"ok": True, "changed": False, "note": SAY_SKIP_ALREADY.format(folder=folder), **same, "skip": skip_info(c)}
+    if not remove and (parent := skipped_folder(folder)): return 200, {"ok": True, "changed": False, "note": SAY_SKIP_INSIDE.format(folder=folder, parent=parent), **same, "skip": skip_info(c)}
+    new = [f for f in cur if f != folder] if remove else cur + [folder]
+    code, obj = save_settings(c, {"set": {"SKIP_DIRS": ",".join(new)}}, who, record=False)
+    if code != 200: return code, obj
+    n = obj["back"] if remove else obj["closed"]; warn = skip_note(folder) if not remove else ""
+    note = (SAY_SKIP_REMOVED if remove else SAY_SKIP_ADDED).format(folder=folder, rows=_rows(n)) + (f" {warn}" if warn else "")
+    record_action(c, "on", "skip", folder, f"{'taken off the skip list' if remove else 'skipped'} by {who or 'the page'}", f"{_rows(n)} {'came back' if remove else 'left the list'}")
+    return 200, {"ok": True, "changed": True, "note": note, "warning": warn, "closed": obj["closed"], "back": obj["back"], **same, "skip": skip_info(c)}
 def write_allowed(ip, headers, refusal):
     """May this request change anything? -> (yes, why not). One rule for every change: with sign-in on, a signed-in person may (the request
     has passed the sign-in by now). Without it, only a browser on your own network talking to the port directly, or the container itself,
@@ -2270,6 +2487,7 @@ WRITE_REFUSAL = {   # every change but the settings (above) and the password (it
     "/api/fix": "Fixes can only be run" + _NO_SIGN_IN.format("run them"), "/api/fix_all": "Fixes can only be run" + _NO_SIGN_IN.format("run them"),
     "/api/purge": "The holding bin can only be emptied" + _NO_SIGN_IN.format("empty it"), "/api/restore": "Files can only be put back" + _NO_SIGN_IN.format("put them back"),
     "/api/ignore": "Rows can only be hidden" + _NO_SIGN_IN.format("hide them"), "/api/unignore": "Rows can only be shown again" + _NO_SIGN_IN.format("show them"),
+    "/api/skip": "Folders can only be skipped" + _NO_SIGN_IN.format("skip them"),
     "/api/scan": "A scan can only be started" + _NO_SIGN_IN.format("start one") + " The nightly scan runs either way.",
     "/api/setup/test": "Connections can only be tested" + _NO_SIGN_IN.format("test them"), "/api/local_login": "This setting can only be changed" + _NO_SIGN_IN.format("change it")}
 def change_allowed(path, ip, headers):
@@ -2373,7 +2591,7 @@ def setup_view(c):
         known = plex_status() if g == "Plex" else auditarr_status() if g == "Auditarr" else _status_for(st, g, u) if g in CLIENTS else st.get(g) or st.get(g.capitalize()) or {}   # Plex and Auditarr keep their own status, not among the download clients (#37)
         conns.append({"name": g, "kind": "arr" if g.lower() in ARRS else "auditarr" if g == "Auditarr" else "plex" if g == "Plex" else "usenet" if g in USENET else "torrent", "fields": names, "url": u, "source": src, "locked": group_locked(names[0]),
                       "status": ("ok" if known.get("ok") else "warn") if known else "", "note": str(known.get("note") or "")[:200]})
-    return {"mount": mount_test(c), "discovered": discovery(), "connections": conns}
+    return {"mount": mount_test(c), "discovered": discovery(), "connections": conns, "skip": skip_info(c)}
 
 # ------------------------------------------------------------------------------------------------------------------- http
 ICON_LINK = '<link rel="icon" type="image/png" href="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAACNElEQVR42u2bO27DMAyGRUFbhy5ZOmY0kCvkGEXOaPQYuUKAjBm9ePHQNe3QqkhcS9aDpF7m4iWO+f2kJFKWQXjY6+7tSxRg0ziA62+hFuhQMWTN8C4MUCu4azbIVuBNbLIVeBOjFI0bcES/62/e91xPe5b5ALDhQ2BTiTKNA6AIQAlNKUa0AC7gMY5S//80DgCY8NTjluK5QQLMneAAp/LBW4DHB6cAx/ZHYo/JXMQgEaBGUxiK5zAHJBEghRDYwzBYgOtp/88Z7CXKtQ6IESUqAzSczQGqiRMr2xS2MyX1AmgC2JyMEYRjTkEVADv6HOW2yhGcc8VR1OBUqwCWEF69wBpwDnWArw/RQ4C7CsRecWRJ8BTPb74ZkpTjsYS+QGE6sTVDWzPUeDNEAXuWB3G8X/IuhW3OxYhyloe/6+79M/9mCDMLNLy28eNFCCHQhciyGZrDazveL6LrM5oDyJqh32jP4SmaIYUJjxGVcQH+J+2XJ9rY7EPfEsOGp15xVA7gNnjTpIclBEsztBZZX/hkzVBIxDWcCRITPsQ/stfjLmAx8Mlej/usAjbAUPgsDkj4LEFLRY1JgDk89aZrtACujpoqO1uhU2Q3SNn+Um24AMfx2K6/WbNgKfpcG67AeT7YZdxzG+uusIadX1MatHBCPJsMyFIAnw+MarNpHGDLgE0A4fedXU3p/5QBLYnwyLoNAZMyLUR/MQNqFmGJzQpbS5VoC6oMvbEG+NUMKDUjfAL3DbciWR5v94twAAAAAElFTkSuQmCC">'
@@ -2536,6 +2754,11 @@ class Handler(SimpleHTTPRequestHandler):
                 try: code, obj = restore_held(c, hid)
                 finally: c.close()
                 return self._json(code, obj)
+            if p == "/api/skip":   # #38: a folder kept out of Plex on purpose, put on the skip list (or taken off: Undo)
+                c = db()
+                try: code, obj = ui_skip(c, body, who or self.client_address[0])
+                finally: c.close()
+                return self._json(code, obj)
             if p in ("/api/ignore", "/api/unignore"):
                 path = str(body.get("path") or "")
                 if not path: return self._json(400, {"error": "which file?"})
@@ -2601,6 +2824,8 @@ def main():
         lock_sweep()   # markers left from before a restart mean nothing now
         try: c0 = db(); reconcile_holding(c0); c0.close()   # #47: a move cut short by the restart is finished or undone before anything else
         except Exception as e: note_error(f"holding bin: could not settle moves cut short: {e}")
+        try: c0 = db(); apply_skip(c0); c0.close()   # #38: a skip list changed on the container takes its rows off the page before the next scan
+        except Exception as e: note_error(f"skipped folders: could not put the rows in step: {e}")
         threading.Thread(target=scheduler, daemon=True).start(); serve(); return 0
     ap.print_help(); return 2
 
