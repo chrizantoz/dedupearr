@@ -88,9 +88,13 @@ stage(){ # $1 = image: runs it as $STAGING on a copy of production's database an
     VERDICT="FAIL: STAGING_DIR ($S) is or holds production's data or the media - refusing to empty it"; log "staging $img -> $VERDICT"; return 1
   fi
   docker rm -f "$STAGING" >/dev/null 2>&1; rm -rf "$S"; mkdir -p "$S" || { VERDICT="FAIL: cannot create $S"; log "staging $img -> $VERDICT"; return 1; }
-  # a consistent copy even while production writes (sqlite's own backup), read-only on production's side; a plain copy if python's sqlite is missing
-  python3 -c 'import sqlite3, sys, urllib.parse; s = sqlite3.connect("file:" + urllib.parse.quote(sys.argv[1]) + "?mode=ro", uri=True); d = sqlite3.connect(sys.argv[2]); s.backup(d); d.close()' \
-    "$APPDATA/dedupearr.db" "$S/dedupearr.db" 2>/dev/null || cp -a "$APPDATA/dedupearr.db" "$S/" 2>/dev/null || log "note: no database to copy - staging starts empty"
+  # a consistent copy even while production writes (sqlite's own backup), made by production's own container through the mount the app itself uses:
+  # the live database is never opened from the host (on Unraid a host reader on another path to an app's database than the app's own has
+  # corrupted it). A plain copy when the container cannot make one (not running, or an older image)
+  rm -f "$APPDATA/.staging-copy.db"
+  if docker exec "$CONTAINER" python -c 'import sqlite3; s = sqlite3.connect("file:/config/dedupearr.db?mode=ro", uri=True); d = sqlite3.connect("/config/.staging-copy.db"); s.backup(d); d.close(); s.close()' >/dev/null 2>&1 \
+     && mv -f "$APPDATA/.staging-copy.db" "$S/dedupearr.db" 2>/dev/null; then :
+  else rm -f "$APPDATA/.staging-copy.db"; cp -a "$APPDATA/dedupearr.db" "$S/" 2>/dev/null || log "note: no database to copy - staging starts empty"; fi
   E=$(mktemp) || return 1
   envfile "$E" staging || { rm -f "$E"; VERDICT="FAIL: the settings (APP_ENV_FILE / ENV_HOOK) could not be read"; log "staging $img -> $VERDICT"; return 1; }
   T0=$(date +%s)
