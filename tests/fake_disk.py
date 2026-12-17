@@ -13,7 +13,12 @@ def blob(path, mb, seed, mtime=None):
     with open(path, "wb") as f:
         for _ in range(mb): f.write(chunk)
     PLANTED.pop(path, None)
-    if mtime is not None: os.utime(path, (mtime, mtime)); PLANTED[path] = (os.lstat(path).st_ino, os.lstat(path).st_mtime)
+    if mtime is not None: age(path, mtime)
+    return path
+
+def age(path, when):
+    """Give a file that is already there an old date, and plant it: with planted_times() the app believes it got to its place on that date."""
+    os.utime(path, (when, when)); st = os.lstat(path); PLANTED[path] = (st.st_ino, st.st_mtime)
     return path
 
 def planted_times(d):

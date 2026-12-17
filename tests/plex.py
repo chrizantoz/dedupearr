@@ -46,10 +46,27 @@ check("neither counts as space to get back or to decide", all(S["wasted_by"].get
 # the day of grace
 f = by[P["px_fresh"]]
 check("an hour-old library file Plex has not indexed yet is never called unindexed: it stays Only copy, and the evidence says why",
-      f["code"] == "LIBRARY_ONLY" and "Plex has not indexed it yet" in f["evidence"] and "under 24 hours old" in f["evidence"], (f["code"], f["evidence"]))
+      f["code"] == "LIBRARY_ONLY" and "Plex has not indexed it yet" in f["evidence"] and "got here under 24 hours ago" in f["evidence"], (f["code"], f["evidence"]))
 check("22 hours later it is still within the day of grace", code("px_fresh", rescan(now + 22 * 3600)) == "LIBRARY_ONLY")
 late = rescan(now + 25 * 3600)
 check("25 hours later, still not indexed, it is Plex does not show it", code("px_fresh", late) == "NOT_IN_PLEX", code("px_fresh", late))
+# D7 (2026-12-16): the day counts from when the file got to the library, not from its own date. An arr's import keeps the file's date, moved or hardlinked
+imp_mv = os.path.join(DATA, "media", "tv", "Old Import", "Season 01", "Old.Import.S01E01.1080p.mkv"); os.makedirs(os.path.dirname(imp_mv))
+os.rename(fake_disk.blob(os.path.join(DATA, "torrents", "tv", "Old.Import.S01E01.1080p.mkv"), 19, "old-import-moved", now - 400 * 86400), imp_mv)
+imp_ln = os.path.join(DATA, "media", "movies", "Old Linked Film (1999)", "Old.Linked.Film.1999.1080p.mkv"); os.makedirs(os.path.dirname(imp_ln))
+os.link(fake_disk.blob(os.path.join(DATA, "torrents", "movies", "Old.Linked.Film.1999.1080p.mkv"), 20, "old-import-linked", now - 400 * 86400), imp_ln)
+m = rescan()
+check("D7: a file last changed 400 days ago and moved into Plex's show folder just now is within the day of grace, not Plex does not show it",
+      m[imp_mv]["code"] == "LIBRARY_ONLY" and "got here under 24 hours ago" in m[imp_mv]["evidence"], (m[imp_mv]["code"], m[imp_mv]["evidence"]))
+check("D7: the same for an old file hardlinked into Plex's film folder just now: it stays Real copy and its evidence says Plex may not have scanned yet",
+      m[imp_ln]["code"] == "REAL_COPY" and "got here under 24 hours ago" in m[imp_ln]["evidence"] and "but Plex has not indexed this file" not in m[imp_ln]["evidence"], (m[imp_ln]["code"], m[imp_ln]["evidence"]))
+m = rescan(now + 25 * 3600)
+check("D7: a day after they got there, still not indexed, both carry the Plex fact", m[imp_mv]["code"] == "NOT_IN_PLEX" and "but Plex has not indexed this file" in m[imp_ln]["evidence"], (m[imp_mv]["code"], m[imp_ln]["evidence"]))
+for f_ in (imp_mv, imp_ln, os.path.join(DATA, "torrents", "movies", "Old.Linked.Film.1999.1080p.mkv")): os.remove(f_)
+real_arrived = d.arrived; d.arrived = lambda path, st: None if path in (P["px_fresh"], P["px_unindexed"]) else real_arrived(path, st)
+m = rescan(); d.arrived = real_arrived
+check("D7: a file with no known arrival time counts from its own date, never earlier: the hour-old one keeps its day, the three-day-old one is named as before",
+      code("px_fresh", m) == "LIBRARY_ONLY" and code("px_unindexed", m) == "NOT_IN_PLEX", (code("px_fresh", m), code("px_unindexed", m)))
 by = rescan()
 # what stays as it was
 check("a concert film inside Plex's music library is left alone (Only copy): its folder is Plex's, its files are not read",
@@ -61,7 +78,7 @@ check("exactly the planted files carry a Plex verdict", plexed(by) == sorted(os.
 base = {p: (i["code"], i["evidence"]) for p, i in by.items()}
 check("a second scan of the same disk and the same Plex changes nothing", {p: (i["code"], i["evidence"]) for p, i in rescan().items()} == base)
 # a file that is already something more specific keeps its verdict; the Plex fact joins its evidence
-for k in ("real_lib", "twin_a"): os.utime(P[k], (now - 5 * 86400,) * 2)   # older than the day of grace
+for k in ("real_lib", "twin_a", "twin_b"): fake_disk.age(P[k], now - 5 * 86400)   # there since before the day of grace (D7: a bare utime would count as just arrived)
 films = world["plex"]["sections"][0]; keep = list(films["items"]); films["items"] = [x for x in keep if x["media"][0][0] not in (P["real_lib"], P["twin_a"])]
 m = rescan()
 check("a real copy Plex has not indexed stays Real copy, with the Plex fact in its evidence", code("real_lib", m) == "REAL_COPY" and "but Plex has not indexed this file" in ev("real_lib", m) and "inode" in ev("real_lib", m), ev("real_lib", m))
