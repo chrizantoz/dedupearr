@@ -1371,7 +1371,7 @@ def record_action(c, mode, kind, path, detail, result, undo=None):
 # Delete all now requests hand each of them only a path that was first looked up in the scan's record (a file or verdict row, or the holding bin's
 # own held row) and taken from that row; tests/disk_paths.py walks every caller from those requests and fails otherwise, or when one is missing here
 DISK_HELPERS = ("os.stat", "os.lstat", "os.open", "open", "os.rename", "os.link", "os.remove", "os.rmdir", "os.mkdir", "os.makedirs", "os.listdir",
-                "os.path.exists", "os.path.lexists", "os.path.getsize", "os.path.isdir",
+                "os.path.exists", "os.path.lexists", "os.path.getsize", "os.path.isdir", "os.path.realpath",
                 "lock_take", "lock_drop", "lock_holder", "_lock_marker", "_lock_read", "same_bytes", "tidy_holding")
 # ------------------------------------------------------------------- the lock shared with Auditarr (P3.5): one marker per file, in a folder both apps can see
 LOCK_DIR = _env("LOCK_DIR") or (SCAN_ROOTS[0].rstrip("/") + "/.fix-locks"); LOCK_STALE_H = float(_env("LOCK_STALE_H", "6") or 6); LOCK_APP = "Dedupearr"
@@ -1705,6 +1705,13 @@ def pack_rows(c, ci):
         r = dict(r); k = _j(r, "client"); hs = _j(r, "holders") or ([k] if k else [])   # #44: a file the torrent shares with another names only one of them on the row
         if isinstance(hs, list) and any(isinstance(h, dict) and _hid(h) == me for h in hs): out.append(r)
     return out
+def client_file(p):
+    """#31: a file a download client names that the scan's record does not know, checked the way path_check checks a client's folder before the disk
+    is asked anything about it: an absolute, normalised name inside the scanned folders, and resolved it is still that name below its scanned folder
+    (no link on the way out). -> the name, or None (then it is never looked at)."""
+    if not isinstance(p, str) or os.path.normpath(p) != p: return None
+    r = next((r for r in (x.rstrip("/") for x in SCAN_ROOTS) if r and p.startswith(r + "/")), None)
+    return p if r and os.path.realpath(p) == os.path.join(os.path.realpath(r), os.path.relpath(p, r)) else None
 def remove_fix(c, v, steps, now=None, fresh=None):
     """P3.2: a leftover or second copy whose seeding is done. The file goes to the holding bin first; then the client is told to forget the
     torrent (never its files); if the client refuses, the file goes straight back. Returns (code, obj)."""
@@ -1722,9 +1729,13 @@ def remove_fix(c, v, steps, now=None, fresh=None):
         if any(holds_skipped(p) for p in mine): return 409, {"error": SAY_SKIP_TORRENT}   # #38: what the client says now, not last night
         if (sh := [p for p in mine if len({_hid(h) for h in fresh["holders"][p]}) > 1 or unseen_match(p, fresh["unseen_files"], fresh["unseen_dirs"])]):
             return 409, {"error": f"Another torrent may also hold {len(sh)} file{'s' if len(sh) != 1 else ''} of the torrent '{cur['name']}' (cross-seeding), so nothing was changed. Remove that one in its client first (keep its files)."}
-        known = {r["path"]: r["path"] for r in c.execute(f"SELECT path FROM verdict WHERE path IN ({','.join('?' * len(mine))})", mine)}   # #31: the scan's record first; the disk is asked only about a file it knows
-        unknown = [p for p in mine if p != path and p not in known and os.path.splitext(p)[1].lower() in VIDEO_EXT]   # a video the record does not know is never looked at: remove_pack refuses it (no verdict); a kind no scan records (.nfo) is passed over as before
-        others = [q for q in (known[p] for p in mine if p != path and p in known) if os.path.exists(q) and os.path.getsize(q) >= MIN_SIZE_MB * 1024 * 1024] + unknown
+        known = {r["path"]: r["path"] for r in c.execute(f"SELECT path FROM verdict WHERE path IN ({','.join('?' * len(mine))})", mine)}   # #31: the scan's record first
+        others = []
+        for p in mine:   # a file the record does not know (a sample, an .nfo, a .rar) is checked by client_file before the disk is asked its size
+            if p == path: continue
+            q = known[p] if p in known else client_file(p)
+            if q is None: return 409, {"error": f"The torrent '{cur['name']}' also lists a file outside the scanned folders or reached through a link, so it was not looked at and nothing was changed."}
+            if os.path.exists(q) and os.path.getsize(q) >= MIN_SIZE_MB * 1024 * 1024: others.append(q)
         torrent = cur
         if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)
     code, obj = hold_file(c, path, "remove", why, now)

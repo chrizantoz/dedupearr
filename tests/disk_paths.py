@@ -29,6 +29,8 @@ ENTRIES = {"ui_fix": {"path"}, "ui_fix_all": {"paths"}, "restore_held": {"hid"},
 RECORD_SQL = re.compile(r"\bFROM (file|verdict|held)\b")
 UNRECORDED = {"ask_clients_now", "ask_each", "read_arr_clients"}   # what the download clients and the arrs say right now: never the scan's record
 PURE = {"os.path.join", "os.path.dirname", "os.path.basename", "os.path.normpath", "os.path.splitext", "os.path.relpath", "os.path.abspath", "os.environ.get", "os.getpid", "os.fdopen", "os.sep"}
+VALIDATORS = {"client_file": "the second accepted validator (#31): a file a download client names that the record does not know comes out of it only when "
+                         "it is an absolute, normalised name inside the scanned folders and, resolved, still that name (no link out); its result is a checked path"}
 ALLOW = {("path_check", "os.path.isdir"): "a folder a client names, asked only after it is checked to be inside SCAN_ROOTS; read-only, and no fix changes a folder"}
 KNOWN = {}   # #31's one finding (remove_fix looked at a torrent's other files on the disk before the record) is fixed; the guard enforces it
 
@@ -50,7 +52,7 @@ class Walk:
     def bad(self, e, T):   # is this expression unrecorded?
         if isinstance(e, ast.Name): return e.id in T
         if isinstance(e, ast.Call):
-            if is_record(e): return False
+            if is_record(e) or dotted(e.func) in VALIDATORS: return False
             if dotted(e.func) in UNRECORDED: return True
             return any(self.bad(a, T) for a in e.args + [k.value for k in e.keywords]) or (isinstance(e.func, ast.Attribute) and self.bad(e.func.value, T))
         if isinstance(e, ast.Attribute) and e.attr == "lastrowid": return False   # the id the database gives a new row: nothing a request or a client brought
@@ -58,6 +60,7 @@ class Walk:
         if isinstance(e, (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)):
             T2 = self.comp(e, T); return any(self.bad(x, T2) for x in ([e.key, e.value] if isinstance(e, ast.DictComp) else [e.elt]))
         if isinstance(e, ast.Lambda): return False
+        if isinstance(e, ast.IfExp): return self.bad(e.body, T) or self.bad(e.orelse, T)   # a if test else b is a or b; the test only picks
         return any(self.bad(x, T) for x in ast.iter_child_nodes(e) if isinstance(x, ast.expr))
     def comp(self, e, T):
         T2 = set(T)
@@ -145,7 +148,8 @@ check("static: every call that touches the disk in those functions is on DISK_HE
 gone = sorted(h for h in HELPERS if h not in FUNCS and not (h == "open" or (h.startswith("os.") and hasattr(os.path if h.startswith("os.path.") else os, h.rsplit(".", 1)[1]))))
 check("static: every name on DISK_HELPERS exists", not gone, gone)
 hits = sorted(set(found)); keyed = {(fn, n) for fn, n, _ in hits}
-fails = [f"{fn} hands {n} an unrecorded path (dedupearr.py:{ln})" for fn, n, ln in hits if (fn, n) not in ALLOW and (fn, n) not in KNOWN]
+fails = [f"{fn} hands {n} an unrecorded path (dedupearr.py:{ln})" for fn, n, ln in hits if fn not in VALIDATORS and (fn, n) not in ALLOW and (fn, n) not in KNOWN]
+check("static: client_file, the second validator, is reached and asks the disk nothing about a client's path but os.path.realpath", "client_file" in reach and {n for fn, n, _ in hits if fn == "client_file"} == {"os.path.realpath"}, [h for h in hits if h[0] == "client_file"])
 check("static: no helper that touches the disk gets a path that skipped the record lookup", not fails, "; ".join(fails))
 for (fn, n), why in KNOWN.items():
     ln = next((ln for f, h, ln in hits if (f, h) == (fn, n)), None)
@@ -212,16 +216,26 @@ for call in ((lambda: d.restore_held(c, hid["id"])) if hid else None, lambda: d.
     odd += [x for x in SEEN if not fair(x[1], rec)]
 check("runtime: the relink, the orphan, the old recycle-bin file, Put back and Delete all now all ran", codes == [200] * 5, codes)
 check("runtime: during them every path a disk helper got was from the record (or the holding bin, the lock folder, a relink's spare name, a folder above)", not odd, odd[:4])
-# #31's finding: a remove fix looked at a torrent's other files, as the client names them, on the disk before the record knew them
+# #31's finding: a remove fix looked at a torrent's other files, as the client names them, on the disk before the record knew them. Now a file the
+# record does not know is checked by client_file first (behaviour as before for a sample, an .nfo, a large .rar); one that fails is never looked at
 scary = P["other_dl"]; T = next(t for t in world["deluge"] if t["id"] == "scary"); T0 = list(T["files"]); T["seeding_time"] = 20 * 86400; d.scan(now=now)   # past the seeding rule
-X = fake_disk.blob(os.path.join(os.path.dirname(scary), "Scary.Movie.2026.Bonus.mkv"), 2, "scary-bonus")   # on the disk, large, in no record
-T["files"] = T0 + [os.path.basename(X)]; SEEN.clear(); spying(True)
-try: code, obj = d.ui_fix(c, scary)
+here = os.path.dirname(scary); OUT = fake_disk.blob(os.path.join(TMP, "elsewhere", "Big.Outside.mkv"), 2, "outside")   # large, outside the scanned folders
+def fix_with(names, fails=False):
+    T["files"] = T0 + names; world["_remove_fails"] = fails; SEEN.clear(); spying(True)
+    try: return d.ui_fix(c, scary)
+    finally: spying(False); world.pop("_remove_fails"); T["files"] = T0
+RAR = fake_disk.blob(os.path.join(here, "Scary.Movie.2026.Extras.rar"), 2, "scary-rar"); code, obj = fix_with([os.path.basename(RAR)])
+check("runtime: a torrent that also lists a large .rar the scan never judges is refused as before (no verdict)", code == 409 and "no verdict" in obj.get("error", "") and os.path.exists(scary) and "_removed" not in world, (code, obj))
+LNK = os.path.join(here, "Scary.Movie.2026.Link.mkv"); os.symlink(OUT, LNK); code, obj = fix_with([os.path.basename(LNK)])
+check("runtime: a torrent that also lists a link to a large file outside the scanned folders is refused, and says why", code == 409 and "not looked at" in obj.get("error", "") and os.path.exists(scary) and "_removed" not in world, (code, obj))
+check("runtime: ... and the disk was asked nothing about it but where it leads (no exists, size or stat)", not any(p in (LNK, OUT) and n != "os.path.realpath" for n, p in SEEN), [x for x in SEEN if x[1] in (LNK, OUT)][:3])
+SAM = os.path.join(here, "Sample", "Scary.Movie.2026.sample.mkv"); os.makedirs(os.path.dirname(SAM)); open(SAM, "wb").write(b"s" * 4096)
+NFO = os.path.join(here, "Scary.Movie.2026.nfo"); open(NFO, "w").write("release notes")
+code, obj = fix_with(["Sample/" + os.path.basename(SAM), os.path.basename(NFO)], fails=True)
+check("runtime: a torrent that also lists a small sample video and an .nfo goes on as before (last, as a Put back drops the row; the client is asked, refuses here, the file goes back)", code == 502 and "back in its place" in obj.get("error", "") and os.path.exists(scary), (code, obj))
+check("runtime: ... and each was checked by client_file before its size was asked", [n for n, p in SEEN if p == SAM][:1] == ["os.path.realpath"], [x for x in SEEN if x[1] == SAM][:3])
+SEEN.clear(); spying(True)
+try: got = [d.client_file(OUT), d.client_file(os.path.join(DATA, "torrents", "..", "..", "elsewhere", "Big.Outside.mkv")), d.client_file("Big.Outside.mkv")]
 finally: spying(False)
-check("runtime: a remove fix whose torrent also lists a video the scan never recorded is refused, and says the scan has no verdict for it", code == 409 and "no verdict" in obj.get("error", "") and os.path.exists(scary) and "_removed" not in world, (code, obj))
-check("runtime: ... and that file was never looked at on the disk (not even exists or its size)", not any(p == X for _, p in SEEN), [x for x in SEEN if x[1] == X][:3])
-N = os.path.join(os.path.dirname(scary), "Scary.Movie.2026.nfo"); T["files"] = T0 + [os.path.basename(N)]; world["_remove_fails"] = True; SEEN.clear(); spying(True)
-try: code, obj = d.ui_fix(c, scary)
-finally: spying(False); world.pop("_remove_fails"); T["files"] = T0
-check("runtime: a kind of file no scan records (.nfo) is passed over as before, without a look on the disk: the client is asked, refuses, the file goes back", code == 502 and "back in its place" in obj.get("error", "") and os.path.exists(scary) and not any(p == N for _, p in SEEN), (code, obj, [x for x in SEEN if x[1] == N][:3]))
+check("runtime: client_file refuses a file outside the scanned folders, a name that climbs out with '..', and a relative name, without asking the disk", got == [None, None, None] and not SEEN, (got, SEEN[:3]))
 srv.shutdown(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

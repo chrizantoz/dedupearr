@@ -119,7 +119,7 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("skip: taking a folder off the list brings back a file that changed meanwhile", 'if not isinstance(vr, dict) or not stat_regular(st) or (isinstance(fr, dict) and (st.st_dev, st.st_ino, st.st_size) != (fr.get("dev"), fr.get("ino"), fr.get("size"))): continue', 'if not isinstance(vr, dict): continue'),
     ("hidden folders: one skipped from About stays listed as library", 'not skipped_folder(str(f.get("path") or ""))]', 'True]'),
     ("disk: the holding bin takes the lock before it looks the path up in the scan's record (#30, #31)", '    f = c.execute("SELECT path FROM file WHERE path=?", (path,)).fetchone()   # the lock', '    lock_drop(lock_take(path, "a look first")); f = c.execute("SELECT path FROM file WHERE path=?", (path,)).fetchone()   # the lock'),
-    ("disk: a remove fix looks at a torrent's other files on the disk before the scan's record knows them (#31)", 'for q in (known[p] for p in mine if p != path and p in known) if os.path.exists(q)', 'for q in (p for p in mine if p != path) if os.path.exists(q)'),
+    ("disk: a remove fix looks at a torrent's other files on the disk before the scan's record knows them (#31)", 'q = known[p] if p in known else client_file(p)', 'q = known[p] if p in known else p'),
 ]
 arg = sys.argv[1] if len(sys.argv) > 1 else str(datetime.date.today().timetuple().tm_yday % len(MUTANTS))
 todo = MUTANTS if arg == "all" else [] if arg == "anchors" else [MUTANTS[int(arg) % len(MUTANTS)]]
