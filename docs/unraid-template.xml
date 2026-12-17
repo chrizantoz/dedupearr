@@ -14,7 +14,7 @@
   <Changes>
 ### 2026-12-16
 - Fixes are live with FIX_MODE=on (relink an identical copy, remove a torrent past your seeding rule through its client, move orphans and old recycle-bin files to the holding bin). A fix runs only when you ask, such as with its button on Dedupearr's page; set the Data path to Read/Write first.
-- New variables: Whisparr, Sportarr and Lidarr, the rTorrent login, the Transmission user, Plex, Auditarr, the morning message (ntfy), the shared lock, client path maps and the folder lists.
+- New variables: Whisparr, Sportarr and Lidarr, the rTorrent login, the Transmission user, Plex, Auditarr, the morning message (ntfy), the shared lock, client path maps, the folder lists, and SKIP_DIRS (folders the scan leaves alone).
 - SEED_RULE now starts at auto (both for private torrents, either for public ones), as the app does. TZ starts at America/New_York; set your own. Support moved to Dedupearr's GitHub Discussions.
 ### 2026-11-12
 - Sign-in: set it on the About tab (Protect the page) or with AUTH_USER and AUTH_PASSWORD. "No sign-in on my own network" skips it at home while your domain still asks. The browser tab shows the Dedupearr icon.
