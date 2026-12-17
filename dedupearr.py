@@ -892,7 +892,7 @@ def db():
     if "state" not in hcols: c.execute("ALTER TABLE held ADD COLUMN state TEXT")   # #47: 'moving' while a move is under way (written before the file moves), 'lost' when a cut-short move found the file at neither place; NULL = done
     cols = {r[1] for r in c.execute("PRAGMA table_info(verdict)")}
     for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT"), ("split", "TEXT"),
-                     ("skipped", "TEXT"), ("skip_dir", "TEXT")):   # holders: #44, unknown: #43, split: #49, skipped and skip_dir: #38
+                     ("skipped", "TEXT"), ("skip_dir", "TEXT"), ("apart", "TEXT")):   # holders: #44, unknown: #43, split: #49, skipped and skip_dir: #38
         if col not in cols: c.execute(f"ALTER TABLE verdict ADD COLUMN {col} {typ}")
     return c
 
@@ -1214,19 +1214,21 @@ def judge(c, now, ctx=None):
         else: verdicts[r["path"]] = ("OTHER", "other", r["size"], 0, None, "folder name gives no hint whether this is library, downloads or a recycle bin; add it to LIBRARY_DIRS, DOWNLOAD_DIRS or RECYCLE_DIRS")
     skipdir = skip_offer(verdicts, px)   # #38: the folder a "Skip this folder" button on the row would skip
     # write back, keeping first_seen
-    seen = set(verdicts); merged = {r["path"]: dict(r) for r in c.execute("SELECT * FROM merged")}
+    seen = set(verdicts); merged = {r["path"]: dict(r) for r in c.execute("SELECT * FROM merged")}; mounts = _mounts()
     for path, (code, kind, size, wasted, twin, ev) in verdicts.items():
         ci, rem, hs, unk = extra.get(path, (None, True, [], [])); cat = category_of(path, ctx, twin if code in TWIN_IS_EVIDENCE else None, ci, imports.get(path))
         sp = merged.get(path) if code == "DUPLICATE_COPY" else None; sp = sp if sp and sp["twin"] == twin else None   # #49: a pair Dedupearr merged that is two files again
         if sp: ev += f"; Dedupearr merged this pair on {datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d} (one file, inode {sp['ino']}), and it is two files again"
         if path in tied and code in FIXABLE: ev += f"; {SKIP_TIED_EV[tied[path]['how']]}"
-        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr,holders,unknown,split,skipped,skip_dir) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ap = apart_of(path, twin, mounts) if code == "DUPLICATE_COPY" else None   # P4.2: one title, two disks of an Unraid user share
+        if ap: ev += f"; on the Unraid user share this download is on {ap['here']} and the library file on {ap['twin']}"
+        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr,holders,unknown,split,skipped,skip_dir,apart) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                      ON CONFLICT(path) DO UPDATE SET code=excluded.code,title=excluded.title,kind=excluded.kind,size=excluded.size,wasted=excluded.wasted,
                      twin=excluded.twin,evidence=excluded.evidence,last_seen=excluded.last_seen,client=excluded.client,removable=excluded.removable,category=excluded.category,queue=excluded.queue,auditarr=excluded.auditarr,
-                     holders=excluded.holders,unknown=excluded.unknown,split=excluded.split,skipped=excluded.skipped,skip_dir=excluded.skip_dir""",
+                     holders=excluded.holders,unknown=excluded.unknown,split=excluded.split,skipped=excluded.skipped,skip_dir=excluded.skip_dir,apart=excluded.apart""",
                   (path, code, friendly_title(path), kind, size, wasted, twin, ev, now, now, json.dumps(ci) if ci else None, 1 if rem else 0, cat, json.dumps(extra_q[path]) if path in extra_q else None, json.dumps(extra_a[path]) if path in extra_a else None,
                    json.dumps(hs) if len(hs) > 1 else None, json.dumps({"why": "; ".join(w for w, _ in unk), "short": unk[0][1] + (" and more" if len(unk) > 1 else "")}) if unk else None,
-                   json.dumps({"at": sp["at"], "ino": sp["ino"]}) if sp else None, json.dumps(tied[path]) if path in tied else None, skipdir.get(path)))
+                   json.dumps({"at": sp["at"], "ino": sp["ino"]}) if sp else None, json.dumps(tied[path]) if path in tied else None, skipdir.get(path), json.dumps(ap) if ap else None))
     for r in c.execute("SELECT path FROM verdict").fetchall():
         if r["path"] not in seen: c.execute("DELETE FROM verdict WHERE path=?", (r["path"],))
     c.commit()
@@ -1285,6 +1287,22 @@ def _holders_sentence(hs, unk=None):
     more = f"{others} other torrent{'s' if others != 1 else ''} share{'' if others != 1 else 's'} this file (cross-seeding)"
     if all(seeding_done(h) for h in hs): return seed_sentence(ci, can_go=False) + f" {more} and {'are' if others != 1 else 'is'} past your rule too, so it can go now."
     return seed_sentence(ci) + f" {more}; it can go only once every one of them is past your rule."
+def _location(path):
+    """P4.2: the pool or disk of an Unraid user share that holds this file, as the share itself answers it (read-only), or None."""
+    try: loc = os.getxattr(path, "system.LOCATION").decode("utf-8", "replace").strip("\x00 \n")
+    except (OSError, AttributeError): return None
+    return loc if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", loc) else None
+def pool_of(path, mounts=None):
+    """P4.2: 'cache', 'disk3', ... for a file on an Unraid user share (filesystem shfs); None everywhere else and whenever it is not known."""
+    m = _mount_of(path, _mounts() if mounts is None else mounts)
+    return _location(path) if m and m["fs"].split(".")[-1] == "shfs" else None
+def apart_of(path, twin, mounts=None):
+    """P4.2: {"here", "twin"} when both files are known to sit on two different disks of one Unraid user share, where no hardlink can join them; else None."""
+    a = pool_of(path, mounts) if twin else None; b = pool_of(twin, mounts) if a else None
+    return {"here": a, "twin": b} if a and b and a != b else None
+def apart_sentence(ap):
+    return (f"On your Unraid share the library file is on {ap.get('twin') or 'one disk'} and this download on {ap.get('here') or 'another'}, and one file cannot have a name on two disks, so no fix is offered. "
+            "When both are on the same disk (usually after the mover has run), the next scan offers to make them one file.")
 def split_sentence(sp):
     """#49: a pair Dedupearr merged into one file that is two files again (a disk balancer, or a mover that copies instead of moving)."""
     when = f"{datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d}" if isinstance(sp, dict) and isinstance(sp.get("at"), (int, float)) else "an earlier day"
@@ -1323,6 +1341,7 @@ def _sentence(v):
         return ("In a folder Plex looks in, but Plex does not show this file. " + (f"The name says it is {xk}, which Plex does not list on its own, so that is expected. " if xk else "Usually Plex cannot match the name, or has not scanned since the file arrived. ")
                 + "Rename it the way Plex expects, or run a library scan in Plex; once Plex lists it, this note goes away. No space is wasted.")
     if code == "LIBRARY_TWIN": return f"Two names inside the library share one file ({t} is the other). No space wasted."
+    if code == "DUPLICATE_COPY" and isinstance(ap := _j(v, "apart"), dict): return f"Stored twice: the library file {t} and this download are two separate files with identical content, {size} each. {apart_sentence(ap)}{tail}"
     if code == "DUPLICATE_COPY": return f"Stored twice: the library file {t} and this download are two separate files with identical content. Making them one file again would free {size}." + ((" " + split_sentence(sp)) if (sp := _j(v, "split")) else "") + tail
     if code == "DUPLICATE_HEADER": return f"Stored twice: the library file {t} and this download are the same video, except the first part of the file differs. That usually means a tag or title was edited on one copy (Auditarr does this when it fixes audio languages). Relinking would not be safe, because the torrent would put the old header back; once seeding is done the download can go. {size} to get back.{tail}"
     if code == "LOOKALIKE": return f"Same size as {t} but different content, so not a duplicate. Worth a look if you expected one copy."
@@ -1352,6 +1371,7 @@ def plan_fix(v):
     if (no := skip_refusal(v["path"], v.get("twin") if kind == "relink" else None)): return None, [no], 0   # #38: a skipped folder is never the source or the target of a fix
     if kind == "remove" and (_j(v, "skipped") or {}).get("how") == "torrent": return None, [SAY_SKIP_TORRENT_ROW], 0
     if (unk := _j(v, "unknown")) and v.get("kind", "download") == "download": return None, [unknown_sentence(unk, bool(hs))], 0   # #43: not known is not free; no fix, not even a plan
+    if kind == "relink" and isinstance(ap := _j(v, "apart"), dict): return None, [apart_sentence(ap)], 0   # P4.2: never a fix across two disks
     if kind == "relink" and ci and not ci.get("finished"): return None, ["The client is still downloading this file, so it is left alone."], 0   # a relink keeps the client seeding, so it does not wait for the seeding rule
     if not v.get("removable", True) and kind == "remove": return None, [holders_sentence(hs)], 0
     if kind == "remove" and len({_hid(h) for h in hs}) > 1: return None, [shared_sentence(hs)], 0   # #44: removing one torrent would leave the other without its file
@@ -1814,6 +1834,7 @@ def _relink_fix(c, v, steps, now=None, tick=None, fresh=None):
         if (a.st_dev, a.st_ino, a.st_size) != tuple(rows[path][k] for k in ("dev", "ino", "size")) or (b.st_dev, b.st_ino, b.st_size) != tuple(rows[twin][k] for k in ("dev", "ino", "size")): return None, "one of the two files changed since the last scan, so nothing was changed; scan again and look at the row once more"
         if a.st_dev != b.st_dev: return None, "the two files are on different disks, and one file cannot have a name on two disks; nothing was changed"
         if a.st_ino == b.st_ino: return None, "the two names are already one file; the next scan shows it"
+        if (ap := apart_of(path, twin)): return None, f"the two files are on different disks of the Unraid share ({ap['here']} and {ap['twin']}), and one file cannot have a name on two disks; nothing was changed"   # P4.2: asked now, not from the scan
         return (a, b), ""
     st, err = look()
     if not st: return 409, {"error": err}
@@ -1961,6 +1982,8 @@ def state(c):
         v["fix_kind"] = FIXABLE.get(v["code"]) if v["fixable"] else ""
         v["bulk"] = bool(v["fixable"] and in_bulk(v["fix_kind"], ci, unk)) and not v["split"]   # may go with 'Move all shown'
         v["wait"] = seed_wait(v.get("client") if isinstance(v.get("client"), dict) else None) if v["needs_you"] and not v["fixable"] and v["code"] in FIXABLE else ""   # why there is no button yet
+        ap = _j(v, "apart") if v["code"] == "DUPLICATE_COPY" else None; v["apart"] = ap if isinstance(ap, dict) else None   # P4.2: one title on two disks of an Unraid user share
+        if v["apart"]: v["fixable"] = v["removable"] = v["bulk"] = False; v["fix_kind"] = ""; v["wait"] = "On two disks" if v["needs_you"] else ""
         if unk and v["needs_you"] and v["code"] in FIXABLE: v["wait"] = f"Not known yet · {str(unk.get('short') or 'a client was not heard from')[:80]}"
         if v["fix_kind"] == "remove" and no_remove_call(ci): v["fixable"] = False; v["fix_kind"] = ""; v["bulk"] = False; v["wait"] = f"Remove it in {ci['client']} first (keep its files)"
         tie = _j(v, "skipped"); v["skipped"] = tie if isinstance(tie, dict) else None; v["skip_dir"] = v.get("skip_dir") or ""   # #38
