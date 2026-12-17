@@ -94,6 +94,7 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("remove fix ignores a torrent added since the scan", 'if new: return f"{new[0][\'client\']} now holds this file', 'if False: return f"{new[0][\'client\']} now holds this file'),
     ("remove fix takes a pack although another torrent shares one of its files", 'if shared: return [], 0, f"another torrent also holds', 'if False: return [], 0, f"another torrent also holds'),
     ("remove fix forgets a client found through an arr after a restart", 'for cid, s in _saved_plan().items():', 'for cid, s in {}.items():'),
+    ("Setup tab forgets a client found through an arr after a restart (#22)", 'next((a for a in remembered_clients().values() if a["kind"] == g', 'next((a for a in ACTIVE.values() if a["kind"] == g'),
     ("holding bin moves a file before its record is saved", 'MOVING.add(row["id"]); c.commit()   # marked as ours', 'MOVING.add(row["id"])   # marked as ours'),
     ("holding bin lets a scan settle a move under way", 'MOVING.add(row["id"]); c.commit()   # marked as ours', 'c.commit(); MOVING.add(row["id"])   # marked as ours'),
     ("holding bin lets another run settle a move under way", 'if info is not None and info.get("app") == LOCK_APP and age <= LOCK_STALE_H * 3600: continue', 'if False: continue'),

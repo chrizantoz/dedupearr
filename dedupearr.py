@@ -2588,7 +2588,7 @@ def setup_view(c):
     st = client_status(); conns = []
     for g, names in CONN_GROUPS.items():
         u, src = setting(names[0])
-        if g in CLIENTS and not u and (a := next((a for a in ACTIVE.values() if a["kind"] == g and a.get("url")), None)): u, src = a["url"], "arr"
+        if g in CLIENTS and not u and (a := next((a for a in remembered_clients().values() if a["kind"] == g and a.get("url")), None)): u, src = a["url"], "arr"   # #22: also after a restart
         known = plex_status() if g == "Plex" else auditarr_status() if g == "Auditarr" else _status_for(st, g, u) if g in CLIENTS else st.get(g) or st.get(g.capitalize()) or {}   # Plex and Auditarr keep their own status, not among the download clients (#37)
         conns.append({"name": g, "kind": "arr" if g.lower() in ARRS else "auditarr" if g == "Auditarr" else "plex" if g == "Plex" else "usenet" if g in USENET else "torrent", "fields": names, "url": u, "source": src, "locked": group_locked(names[0]),
                       "status": ("ok" if known.get("ok") else "warn") if known else "", "note": str(known.get("note") or "")[:200]})

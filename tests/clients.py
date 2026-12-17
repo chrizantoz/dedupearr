@@ -86,6 +86,8 @@ d.CLIENT_STATUS.clear(); S_r = d.state(c)
 check("after a restart the lead still says how much can go right now", "can go right now" in S_r["lead"] and S_r["clients"], S_r["lead"][-120:])
 d.CLIENT_STATUS.clear(); d.kv_set(c, "client_status", ""); S_u = d.state(c)   # upgraded from a build that never saved the status: rows with client knowledge are enough
 check("after an upgrade without a saved status the lead still says how much can go right now", "can go right now" in S_u["lead"], S_u["lead"][-120:])
+d.ACTIVE.clear(); conn = {k["name"]: k for k in d.setup_view(c)["connections"]}   # #22 (found by uibot/restart_bot.js): the Setup tab after a restart
+check("after a restart the Setup tab still shows rTorrent at the address Sonarr's list gave, not as not connected", conn["rTorrent"]["url"] and conn["rTorrent"]["source"] == "arr", (conn["rTorrent"]["url"], conn["rTorrent"]["source"]))
 # 2026-11-13 (owner: "some are private but most are public"): the rule follows each torrent's private flag, and a row without a button says when it can go
 ci_h = by[P["hdr_dl"]].get("client") or {}; ci_d = by[P["dup_dl"]].get("client") or {}
 check("the Deluge reader carries each torrent's private flag", ci_h.get("private") is True and ci_d.get("private") is False, (ci_h.get("private"), ci_d.get("private")))

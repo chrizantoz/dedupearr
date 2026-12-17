@@ -25,7 +25,7 @@ jobs:
       - name: "UI bots: every button, mangled data, edge worlds, lints"
         run: cd uibot && npm install --silent && node ui_bot.js ../ui.html fixtures && node fuzz_ui.js ../ui.html fixtures 200 ${{ github.run_number }} && python3 lint_checks.py && python3 lint_buttons.py && python3 edge_fixtures.py && for c in tidy empty huge down errors live busy skipped skiplocked; do node ui_bot.js ../ui.html fixtures-edge/$c || exit 1; done
       - name: "real browser: phone + desktop, personas, screenshots"
-        run: cd uibot && npx playwright install chromium-headless-shell >/dev/null && node browser_bot.js ../ui.html fixtures
+        run: cd uibot && npx playwright install chromium-headless-shell >/dev/null && node browser_bot.js ../ui.html fixtures && node restart_bot.js
       - uses: actions/upload-artifact@v7
         if: always()
         with: { name: ui-screenshots, path: uibot/screens/*.png, if-no-files-found: ignore }
