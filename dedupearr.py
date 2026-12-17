@@ -2372,11 +2372,11 @@ def scan_roots(): return sorted({os.path.normpath(r) for r in SCAN_ROOTS if str(
 def skip_note(folder):
     """What is worth saying about one skipped folder, or '' when it simply works: it holds a whole scanned folder, lies outside every scanned
     folder (the scan never looks there anyway), or is not there at all."""
-    roots = scan_roots()
-    if (whole := next((r for r in sorted(roots) if inside(r, folder)), None)): return SAY_SKIP_WHOLE_ROOT.format(root=whole)
-    if not any(inside(folder, r) for r in roots): return SAY_SKIP_OUTSIDE
-    if not os.path.isdir(folder): return SAY_SKIP_MISSING
-    return ""
+    roots = scan_roots(); p = os.path.normpath(folder)
+    if (whole := next((r for r in sorted(roots) if inside(r, p)), None)): return SAY_SKIP_WHOLE_ROOT.format(root=whole)
+    for r in roots:
+        if p.startswith(r.rstrip("/") + "/"): return "" if os.path.isdir(p) else SAY_SKIP_MISSING   # the disk is asked only about a path inside a scanned folder
+    return SAY_SKIP_OUTSIDE
 def skip_devs():
     """#38: the disks that hold a skipped folder the scan would otherwise look in. A download with a name this scan did not see, on one of
     these disks, may have it in the skipped folder: removing that download would free nothing. A folder outside every scanned folder changes nothing."""
