@@ -7,6 +7,9 @@ COPY dedupearr.py ui.html /app/
 COPY tests /app/tests
 ARG VERSION=dev
 ARG REVISION=
+# the kinds of verdict this build adds on purpose (CI passes the NEW_KINDS file); the staged update lets only those appear from nowhere, for this image only
+ARG NEW_KINDS=
+LABEL io.github.chrizantoz.new-kinds="$NEW_KINDS"
 ENV PYTHONUNBUFFERED=1 APP_VERSION=$VERSION APP_REVISION=$REVISION CONFIG_DIR=/config SCAN_ROOTS=/data
 EXPOSE 3092
 HEALTHCHECK --interval=5m --timeout=10s --start-period=2m CMD ["python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:3092/health').status==200 else 1)"]

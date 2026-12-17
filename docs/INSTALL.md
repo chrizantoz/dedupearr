@@ -48,6 +48,7 @@ Leave `PLEX_URL` empty and nothing about Plex appears anywhere. Dedupearr only r
 
 - **Unraid:** Docker tab → check for updates → **update** on Dedupearr. The database and the ignore list live in the config folder and survive.
 - **Docker compose:** `docker compose pull dedupearr && docker compose up -d dedupearr`.
+- **Staged, with a rollback:** `docs/dedupearr-deploy.sh update` pulls the new image, runs it on a copy of your database with fixes off and the media read-only, compares its verdicts with the running one and only then swaps it in; `rollback` goes back one image. Settings go in a `dedupearr-deploy.env` beside the script (the list is at the top of the script). Start the first container with `dedupearr-deploy.sh run`; `update` needs a running one to compare with.
 
 ## After the first scan
 

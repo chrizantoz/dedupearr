@@ -19,6 +19,7 @@ Same approach as Auditarr: bots that behave like a careful user and a careless n
 | 🧩 | **Edge worlds** | `uibot/edge_fixtures.py` → tidy library, empty library, 3,000 rows, app unreachable, failed scan; the UI bot runs on each | a page that only works on a messy library |
 | 🔍 | **Bot lints** | `uibot/lint_checks.py` (no fixed counts in checks; a failed test never prints a password, key or connection; every test removes its temporary folder; no committed link leaves the repo), `uibot/lint_buttons.py` (every button is pressed by some bot) | a check that passes by accident, a button nobody tests |
 | 🌐 | **Real browser** | `uibot/browser_bot.js`: Playwright Chromium, phone and desktop, screenshots, the tasks a person would try ("how much can I get back?", "which files are stored twice and why?", "stop showing this one") | layout that scrolls sideways on a phone, a flow a real person gets stuck in |
+| 🚦 | **Update script** | `tests/deploy_promote.py`, `tests/deploy_rollback.py`, `tests/deploy_gate.py` run the whole of `docs/dedupearr-deploy.sh` against a fake Docker host (`tests/deploy_harness.py`): staging runs the exact image id that was pulled and production gets that same image even when `:latest` moves meanwhile; a rollback target (registry digest, else a local `:previous` tag) is recorded and `rollback` starts it; a new kind of verdict holds the release unless the staged image's own label declares it (`NEW_KINDS`), a label on another image never counts, and the files behind a new kind are named; a failing page bot holds it too; staging never gets `FIX_MODE` from the settings file | a build that goes live without being staged, an update with no way back, a correct new verdict held back or a wrong one let through |
 | 🛡️ | **Image scan** | `docker build` + Trivy, CRITICAL and HIGH, fail the build | a known vulnerability in the base image |
 | 📦 | **Delivery** | image pushed to GHCR only when every step above is green; tagged `latest`, the commit, and the version on a release | shipping an untested build |
 
@@ -48,4 +49,4 @@ No phase starts until the bots cover the phase before it: the fake stack answers
 ## Still to come (phase 3 and later)
 
 - 🌙 Nightly UI bot against the production container, with the bot built from the same commit (Auditarr's drift guard).
-- 🚦 Staged soak before promotion, and the public demo as a nightly canary.
+- 🚦 The public demo as a nightly canary. (The staged soak before promotion is `docs/dedupearr-deploy.sh update`, see above.)

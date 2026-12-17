@@ -38,6 +38,19 @@ CI runs all of that plus the edge worlds, a real-browser pass with screenshots, 
 3. Plant the situation in `tests/fake_disk.py` and assert it in `tests/verdicts.py`; add a golden sentence to `tests/plain_language.py`; add its rule to `tests/fuzz_disk.py`; add a mutant to `tests/mutation_check.py` that breaks it.
 4. Give it a tone in the page (`TONE` map) and, if it needs a filter, a chip.
 5. Describe it in `FEATURES.md`, `docs/USER-GUIDE.md` and `CHANGELOG.md`.
+6. If the verdict will show up on libraries that run today, add its code to `NEW_KINDS` (one code per line) in the same pull request. See below.
+
+## 🆕 A release that adds a kind of verdict (`NEW_KINDS`)
+
+Before a new image goes live, the staged update (`docs/dedupearr-deploy.sh update`) runs it on a copy of the database and compares its verdicts with production's. A kind of verdict that production never had, appearing on 5 or more files, holds the release back: usually that is a rule gone wrong, not a disk that changed overnight.
+
+When the new kind is the point of the change, say so:
+
+1. Put its code (as in `LABEL`) in the `NEW_KINDS` file at the top of the repository, one per line; `#` starts a comment. CI fails if a line is not a code or names a verdict `LABEL` does not have.
+2. CI writes the list into the image as the label `io.github.chrizantoz.new-kinds`. The staged update reads that label from the very image it staged, never from a tag or another image, and lets only those kinds appear from nowhere. They are still named in the log and in the update message, with their count and a few of their files, so a person can look. Any other new kind, a kind that vanishes, a total that swings by more than 20 % and a client staging could not read still hold the release.
+3. Once an update with the new kind is live, production has the kind and the declaration no longer matters: empty `NEW_KINDS` again in the next pull request. Leaving it filled would let the same kind come back unchecked one day, after production had none of it again.
+
+An image without the label (built by hand, or before this rule existed) gets the strict rule for every kind.
 
 ## 🐞 When a bug is found
 
