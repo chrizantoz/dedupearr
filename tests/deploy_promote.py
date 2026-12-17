@@ -70,4 +70,15 @@ p, w, notes, log, d = run(["update"], {"broken": ["sha256:new"]})
 check(p.returncode == 1 and "staging container did not start" in log and titles(notes) == ["Dedupearr update held back"] and w["containers"].get("dedupearr") == "sha256:old",
       f"an image that does not even start fails staging, production untouched ({titles(notes)})")
 
+# 5. the staging copy of the database is made by production's own container, never by opening the live database from the host
+p, w, notes, log, d = run(["update"])
+copy = open(os.path.join(d, "app-staging", "dedupearr.db"), "rb").read()   # bytes: a host-side sqlite copy would be a binary file
+check(copy == b"copied by dedupearr" and not os.path.exists(os.path.join(d, "app", ".staging-copy.db")),
+      f"staging's database is the copy production's own container made, and nothing is left in production's folder (got {copy!r})")
+check("sqlite3" not in open(os.environ.get("DEPLOY_SCRIPT") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "docs", "dedupearr-deploy.sh")).read().split("docker exec \"$CONTAINER\" python -c", 1)[0].split("stage(){", 1)[1],
+      "the script opens no database with sqlite on the host before the container's copy")
+p, w, notes, log, d = run(["update"], {"copy_fails": True})
+check(p.returncode == 0 and os.path.exists(os.path.join(d, "app-staging", "dedupearr.db")) and open(os.path.join(d, "app-staging", "dedupearr.db"), "rb").read() == b""
+      and not os.path.exists(os.path.join(d, "app", ".staging-copy.db")), "when the container cannot copy, a plain file copy is used, and nothing is left behind")
+
 check.done()

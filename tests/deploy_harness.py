@@ -52,6 +52,9 @@ if a[0] == "exec":
     name = a[1]
     if name not in W["containers"]: sys.exit(1)
     if "api/scan" in " ".join(a): sys.exit(0)
+    if ".staging-copy.db" in " ".join(a):   # production's own container copies its database for staging (never the host)
+        if W.get("copy_fails"): sys.exit(1)
+        open(os.path.join(D, "app", ".staging-copy.db"), "w").write("copied by " + name); sys.exit(0)
     path = a[-1]
     if path == "/api/about": print(json.dumps({"revision": W["containers"][name][7:] + "0000000"})); sys.exit(0)
     if path == "/api/state":
