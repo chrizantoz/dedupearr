@@ -7,7 +7,7 @@
  "health": [
   {
    "level": "ok",
-   "text": "Last scan 2026-12-16 21:24, 36 files in 0 s."
+   "text": "Last scan 2026-12-17 01:32, 36 files in 0 s."
   },
   {
    "level": "ok",
@@ -80,29 +80,29 @@
   "CLIENT_PATH_MAP": [],
   "PLEX_PATH_MAP": [],
   "FIX_MODE": "dryrun",
-  "HOLDING_DIR": "/tmp/dedupearr-api-rzlc62w5/data/.dedupearr-holding",
+  "HOLDING_DIR": "/tmp/dedupearr-api-vjcbwsqn/data/.dedupearr-holding",
   "HOLD_DAYS": 14,
   "connections": {
-   "sonarr": "http://127.0.0.1:41081/sonarr",
-   "radarr": "http://127.0.0.1:41081/radarr",
+   "sonarr": "http://127.0.0.1:40433/sonarr",
+   "radarr": "http://127.0.0.1:40433/radarr",
    "whisparr": "not set",
    "sportarr": "not set",
    "lidarr": "not set",
-   "Deluge": "http://127.0.0.1:41081/deluge",
-   "NZBGet": "http://127.0.0.1:41081/nzbget",
-   "qBittorrent": "http://127.0.0.1:41081/qbit",
+   "Deluge": "http://127.0.0.1:40433/deluge",
+   "NZBGet": "http://127.0.0.1:40433/nzbget",
+   "qBittorrent": "http://127.0.0.1:40433/qbit",
    "rTorrent": "not set",
    "Transmission": "not set",
    "SABnzbd": "not set",
    "Auditarr": "not set",
-   "Plex": "http://127.0.0.1:41081/plex"
+   "Plex": "http://127.0.0.1:40433/plex"
   }
  },
  "runs": [
   {
    "id": 1,
-   "started": 1797474256.4364195,
-   "finished": 1797474256.6452882,
+   "started": 1797489122.6643724,
+   "finished": 1797489122.871136,
    "files": 36,
    "bytes": 232783872,
    "wasted": 66060288,
@@ -110,8 +110,8 @@
   }
  ],
  "log": [
-  "2026-12-16 21:24:16 Dedupearr dev listening on :46051",
-  "2026-12-16 21:24:16 scan done: 36 files, 232.8 MB, 66.1 MB that can come back"
+  "2026-12-17 01:32:02 Dedupearr dev listening on :58983",
+  "2026-12-17 01:32:02 scan done: 36 files, 232.8 MB, 66.1 MB that can come back"
  ],
  "errors": [],
  "links": {

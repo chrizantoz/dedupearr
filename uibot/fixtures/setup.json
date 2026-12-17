@@ -28,7 +28,7 @@
     "kind": "Deluge",
     "known": true,
     "enabled": true,
-    "url": "http://127.0.0.1:41081/deluge",
+    "url": "http://127.0.0.1:40433/deluge",
     "name": "Deluge",
     "priority": 1
    },
@@ -37,7 +37,7 @@
     "kind": "NZBGet",
     "known": true,
     "enabled": true,
-    "url": "http://127.0.0.1:41081/nzbget",
+    "url": "http://127.0.0.1:40433/nzbget",
     "name": "Nzbget",
     "priority": 1
    },
@@ -46,7 +46,7 @@
     "kind": "rTorrent",
     "known": true,
     "enabled": true,
-    "url": "http://127.0.0.1:41081/rtorrent/RPC2",
+    "url": "http://127.0.0.1:40433/rtorrent/RPC2",
     "name": "RTorrent",
     "priority": 2
    },
@@ -55,7 +55,7 @@
     "kind": "Transmission",
     "known": true,
     "enabled": true,
-    "url": "http://127.0.0.1:41081/transmission/transmission/rpc",
+    "url": "http://127.0.0.1:40433/transmission/transmission/rpc",
     "name": "Transmission",
     "priority": 2
    },
@@ -64,7 +64,7 @@
     "kind": "SABnzbd",
     "known": true,
     "enabled": true,
-    "url": "http://127.0.0.1:41081/sabnzbd",
+    "url": "http://127.0.0.1:40433/sabnzbd",
     "name": "Sabnzbd",
     "priority": 1
    },
@@ -73,7 +73,7 @@
     "kind": "qBittorrent",
     "known": true,
     "enabled": false,
-    "url": "http://127.0.0.1:41081/qbit",
+    "url": "http://127.0.0.1:40433/qbit",
     "name": "QBittorrent",
     "priority": 3
    },
@@ -91,7 +91,7 @@
     "kind": "Flood",
     "known": false,
     "enabled": false,
-    "url": "http://127.0.0.1:41081",
+    "url": "http://127.0.0.1:40433",
     "name": "Flood",
     "priority": 1
    }
@@ -105,7 +105,7 @@
     "SONARR_URL",
     "SONARR_APIKEY"
    ],
-   "url": "http://127.0.0.1:41081/sonarr",
+   "url": "http://127.0.0.1:40433/sonarr",
    "source": "container",
    "locked": true,
    "status": "ok",
@@ -118,7 +118,7 @@
     "RADARR_URL",
     "RADARR_APIKEY"
    ],
-   "url": "http://127.0.0.1:41081/radarr",
+   "url": "http://127.0.0.1:40433/radarr",
    "source": "container",
    "locked": true,
    "status": "ok",
@@ -170,7 +170,7 @@
     "DELUGE_URL",
     "DELUGE_PASSWORD"
    ],
-   "url": "http://127.0.0.1:41081/deluge",
+   "url": "http://127.0.0.1:40433/deluge",
    "source": "container",
    "locked": true,
    "status": "ok",
@@ -184,7 +184,7 @@
     "NZBGET_USER",
     "NZBGET_PASSWORD"
    ],
-   "url": "http://127.0.0.1:41081/nzbget",
+   "url": "http://127.0.0.1:40433/nzbget",
    "source": "container",
    "locked": true,
    "status": "ok",
@@ -198,7 +198,7 @@
     "QBIT_USER",
     "QBIT_PASSWORD"
    ],
-   "url": "http://127.0.0.1:41081/qbit",
+   "url": "http://127.0.0.1:40433/qbit",
    "source": "container",
    "locked": true,
    "status": "ok",
@@ -212,7 +212,7 @@
     "RTORRENT_USER",
     "RTORRENT_PASSWORD"
    ],
-   "url": "http://127.0.0.1:41081/rtorrent/RPC2",
+   "url": "http://127.0.0.1:40433/rtorrent/RPC2",
    "source": "arr",
    "locked": false,
    "status": "ok",
@@ -226,7 +226,7 @@
     "TRANSMISSION_USER",
     "TRANSMISSION_PASSWORD"
    ],
-   "url": "http://127.0.0.1:41081/transmission/transmission/rpc",
+   "url": "http://127.0.0.1:40433/transmission/transmission/rpc",
    "source": "arr",
    "locked": false,
    "status": "ok",
@@ -239,7 +239,7 @@
     "SABNZBD_URL",
     "SABNZBD_APIKEY"
    ],
-   "url": "http://127.0.0.1:41081/sabnzbd",
+   "url": "http://127.0.0.1:40433/sabnzbd",
    "source": "arr",
    "locked": true,
    "status": "ok",
@@ -264,7 +264,7 @@
     "PLEX_URL",
     "PLEX_TOKEN"
    ],
-   "url": "http://127.0.0.1:41081/plex",
+   "url": "http://127.0.0.1:40433/plex",
    "source": "container",
    "locked": true,
    "status": "ok",
