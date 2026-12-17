@@ -4,12 +4,35 @@ Markers: 🟢 done · 🟡 in progress · 🔴 not started · 🙋 owner step. O
 
 Proposal and research: the owner's doc "Dedupearr: the truth about your storage"; screen mockups on the "Dedupearr Mockups" canvas. Auditarr's own roadmap lists this app as N1–N4.
 
-## 📍 Where we are (2026-11-18)
+## 📍 Where we are (2026-12-16)
 
-- **Done and live:** phase 1 (scan and tell), phase 2 including every common client (Deluge, NZBGet, qBittorrent, rTorrent, Transmission, SABnzbd) found through the arrs' own settings, and all of phase 3's fixes: holding bin with 14-day undo, relink, removal through the client (whole torrents too), the lock shared with Auditarr, the morning message, and living next to Auditarr. New on 2026-11-18: the Setup tab with the shared-mount test (P4.1), the Settings tab (P1.7), and a quiet verdict for extras, disc images and software (P1.12, quiet part).
-- **Running by itself:** the gate to phase 4 (P3.6), 30 nights without a wrong fix.
-- **Next to build:** Unraid cache and array awareness (P4.2), the Community Apps listing (owner step, #16).
-- **Open, smaller:** title matching across languages and the arr's own mapping (P1.12 with P2.2), removing torrents from rTorrent and Transmission (their rows say "remove it there first" for now).
+- **Done and live:** phases 1 to 3: scan and tell, every common client found through the arrs, the holding bin with 14-day undo, relink, removal through the client, bulk moves.
+- **2026-12-16 health check** (below): the safety rule "a fix acts on what is true now" had gaps. A client that was down, two torrents on one file, a missing path map or a restart could make a seeding file look free. All closed, with tests.
+- **The P3.6 gate restarts:** the 30 clean nights count again from 2026-12-17, on the new rules.
+- **Next:** the 🔴 items of the 🩺 section, then P4.2.
+
+## 🩺 Health check 2026-12-16: what was fixed, what comes next
+
+Fixed, in the `latest` image (each with a test that would have caught it):
+- 🟢 **#43 #44 #45** A download is free only when every client answered, can be matched to the files Dedupearr sees, and no other torrent holds the file. Every client is asked again, live, right before any change.
+- 🟢 **#46** A client found through an arr survives a restart.
+- 🟢 **#47** The holding bin writes a move down before it happens; half-finished moves are settled from the disk.
+- 🟢 **#48** Recycle-bin age counts from when the file got there.
+- 🟢 **#49** A merged pair that something copies apart again is reported, not offered silently every night.
+- 🟢 **#50** A torrent whose seeding clock looks reset is flagged.
+- 🟢 **#40 #41** Episode matching by exact episode and year; changes only from Dedupearr's own page.
+- 🟢 **#52** CI builds even when Docker Hub refuses GitHub's runners.
+
+Next, in order:
+- 🔴 **D1** First release (`v0.1.0`): no release has been cut yet, so users only have `latest`.
+- 🔴 **D2** Refresh the Unraid template: the `SEED_RULE` default, missing variables, the support link and the time-zone default are out of date.
+- 🔴 **D3** CI tests on the same Python as the image (CI 3.12, image 3.15).
+- 🔴 **D4** (#38) Ignore a whole folder that is kept out of Plex on purpose, the same way Auditarr's Unknown file check skips folders.
+- 🔴 **D5** Two enabled instances of the same client kind are told apart.
+- 🔴 **D6** A file several torrents share (cross-seeding) can be removed through all of them in one go; today the row explains how to do it in the clients.
+- 🔴 **D7** The Plex grace period counts from when the file arrived, like the recycle bin.
+- 🔴 **D8** The landing page and README still say no code path changes a file; true for phase 1, not since phase 3.
+- 🔴 **D9** The playground lost its "old recycle-bin file" example (its fake disk is built at start, so every file reads as just arrived).
 
 ## 🗂️ How we track work (added 2026-11-12)
 
@@ -29,6 +52,9 @@ Proposal and research: the owner's doc "Dedupearr: the truth about your storage"
 ## 📚 What bugs taught us (added 2026-11-12)
 
 Each line: the pattern → the guard that stops it now → the idea it left for later.
+
+- **Silence is not "no"** (#43, 2026-12-16: a client that did not answer was read as "holds nothing", so its seeding files looked free). → "Not known yet" is its own answer, and every fix asks every client again first. → 💡 About shows when a scan could not hear from everyone.
+- **Another tool can undo your work** (#49, 2026-12-16: a disk-balancing plugin copied merged pairs back into two files). → Merges are remembered and a split is reported. → 💡 Say which tool did it when the disk tells us.
 
 - **"Starts with" is not "is inside"** (#34, 2026-11-23: a path map for `/downloads` also rewrote `/downloads2`). → One `map_path()` for every map, on a folder boundary; `tests/auditarr_link.py` plants the look-alike folder. → 💡 Look for the same `startswith(folder)` shape wherever a path is tested against a folder.
 - **An answer must not depend on the order the disk lists folders** (#33, 2026-11-22: a leftover TV episode that happened to be the size of an unrelated film was filed under Movies and its row named that film, on the CI runner only; the same test passed on a developer machine with another file system). → The arr's import record names a leftover's library file, a size coincidence never does; same-size candidates are compared in name order. `tests/scan_order.py` scans the same disk listed A to Z and Z to A and compares every answer. → 💡 The same two-order run in Auditarr's harness.

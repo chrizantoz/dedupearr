@@ -4,6 +4,15 @@ All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 
 ## Unreleased — phase 2, ask the apps; phase 3 begins (2026-11-12)
 
+- Fixed (#43, #44, #45): a download is only offered as free when every download client answered the last scan. Before, a client that was down, a torrent on the same file as another (cross-seeding), or a missing `CLIENT_PATH_MAP` made seeding files look free. Such rows now say **Not known yet** and why. Right before any remove or move, Dedupearr asks every client again, live, and changes nothing if one does not answer. **If a client or an arr is down, no download fixes are offered until a scan hears from all of them.**
+- Fixed (#46): after a restart, a client found through an arr is still known to the fixes (its address is remembered, never its password).
+- Fixed (#47): a move into the holding bin is written down before the file moves, so a crash or restart can never leave a file unrecorded. Half-finished moves are settled from what is on disk at start-up. A relink now links first and renames second, so the download's name is never missing.
+- Fixed (#48): a file moved into a recycle bin counts its days from when it got there, not from its own date.
+- New (#49): a pair Dedupearr merged that came apart again (something copied it back into two files) says so on its row, and stays out of "can go right now" and bulk fixes.
+- New (#50): a torrent whose seeding time is far below its age (the client lost its counters, for example after a hard stop) is flagged on its row and in About. The seeding rule itself is unchanged.
+- Fixed (#40): **Different release in library** matches by exact episode and year, so a show of the same name or another episode is no longer matched.
+- Security (#41): changes are only accepted as JSON from Dedupearr's own page, so another website cannot make your browser send them. Without a sign-in, only a browser on your own network talking to the port directly can run fixes, empty the holding bin or change rows. Through a domain or proxy the page stays read-only until a password is set.
+- CI (#52): the image build no longer stops when Docker Hub refuses GitHub's shared runners; the base image falls back to Docker's official mirror on AWS.
 - New: **Delete all now** on the Actions tab empties the holding bin at once instead of waiting for the days to run out. It asks twice and says plainly that it cannot be undone; a file that changed while it sat in the bin is left alone; every deletion is written in the actions log.
 - Fixed (#39): with sign-in on, Auditarr could no longer read the daily summary, so the shared phone message said "no answer this morning". Set `DIGEST_KEY` on the container and the same text as **Dedupearr key** in Auditarr: the key opens `/api/digest` and nothing else, and a key under 16 characters counts as not set.
 - Fixed (#34): `CLIENT_PATH_MAP` and `AUDITARR_PATH_MAP` rewrote any path that started with the same letters (`/downloads=…` also changed `/downloads2/…`). They now match whole folder names, like the Plex map.
