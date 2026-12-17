@@ -4,6 +4,7 @@ All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 
 ## Unreleased — phase 2, ask the apps; phase 3 begins (2026-11-12)
 
+- Roadmap: D10 (#55, a release that adds a kind of verdict on purpose) and D11 (the server update script in the repo, promoting the exact image it staged, with a rollback target).
 - Fixed (#43, #44, #45): a download is only offered as free when every download client answered the last scan. Before, a client that was down, a torrent on the same file as another (cross-seeding), or a missing `CLIENT_PATH_MAP` made seeding files look free. Such rows now say **Not known yet** and why. Right before any remove or move, Dedupearr asks every client again, live, and changes nothing if one does not answer. **If a client or an arr is down, no download fixes are offered until a scan hears from all of them.**
 - Fixed (#46): after a restart, a client found through an arr is still known to the fixes (its address is remembered, never its password).
 - Fixed (#47): a move into the holding bin is written down before the file moves, so a crash or restart can never leave a file unrecorded. Half-finished moves are settled from what is on disk at start-up. A relink now links first and renames second, so the download's name is never missing.

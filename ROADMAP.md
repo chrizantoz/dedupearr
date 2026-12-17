@@ -33,6 +33,8 @@ Next, in order:
 - 🔴 **D7** The Plex grace period counts from when the file arrived, like the recycle bin.
 - 🔴 **D8** The landing page and README still say no code path changes a file; true for phase 1, not since phase 3.
 - 🔴 **D9** The playground lost its "old recycle-bin file" example (its fake disk is built at start, so every file reads as just arrived).
+- 🔴 **D10** (#55) The staged update fails any new kind of verdict with 5 or more rows, so a release that adds a kind on purpose is always held back (2026-12-17: the new **Still downloading** verdict, correct, held a release until someone checked the rows by hand). A release would name the kinds it adds, and only those would pass, for that image only.
+- 🔴 **D11** Ship the server's update script in the repo, as Auditarr does (`docs/auditarr-deploy.sh`): stage and promote the exact image id that was pulled (a demo refresh pulling `:latest` mid-staging must not put an unstaged build live; same race as auditarr #106) and record a rollback target, which the update has none of today.
 
 ## 🗂️ How we track work (added 2026-11-12)
 
@@ -55,6 +57,7 @@ Each line: the pattern → the guard that stops it now → the idea it left for 
 
 - **Silence is not "no"** (#43, 2026-12-16: a client that did not answer was read as "holds nothing", so its seeding files looked free). → "Not known yet" is its own answer, and every fix asks every client again first. → 💡 About shows when a scan could not hear from everyone.
 - **Another tool can undo your work** (#49, 2026-12-16: a disk-balancing plugin copied merged pairs back into two files). → Merges are remembered and a split is reported. → 💡 Say which tool did it when the disk tells us.
+- **A release gate can only say "I have not seen this before"** (#55, 2026-12-17: a correct new verdict held a release back while one torrent finished). → Rows of a new kind are checked by hand before a release is let through. → 💡 A release names the kinds it adds (D10).
 
 - **"Starts with" is not "is inside"** (#34, 2026-11-23: a path map for `/downloads` also rewrote `/downloads2`). → One `map_path()` for every map, on a folder boundary; `tests/auditarr_link.py` plants the look-alike folder. → 💡 Look for the same `startswith(folder)` shape wherever a path is tested against a folder.
 - **An answer must not depend on the order the disk lists folders** (#33, 2026-11-22: a leftover TV episode that happened to be the size of an unrelated film was filed under Movies and its row named that film, on the CI runner only; the same test passed on a developer machine with another file system). → The arr's import record names a leftover's library file, a size coincidence never does; same-size candidates are compared in name order. `tests/scan_order.py` scans the same disk listed A to Z and Z to A and compares every answer. → 💡 The same two-order run in Auditarr's harness.
