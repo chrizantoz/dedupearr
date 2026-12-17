@@ -41,6 +41,7 @@ for n in range(3000):
     i["needs_you"] = i["code"] in ("DUPLICATE_COPY", "DUPLICATE_HEADER", "DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LEFTOVER", "ORPHAN", "BIN_OLD", "OTHER", "NOT_IN_PLEX_FOLDER"); i["ignored"] = False
     i["size"] = rnd.randint(500_000_000, 60_000_000_000); i["wasted"] = i["size"] if i["needs_you"] and i["code"] != "NOT_IN_PLEX_FOLDER" else 0; i["size_h"] = f"{i['size'] / 1e9:.1f} GB"; i["wasted_h"] = f"{i['wasted'] / 1e9:.1f} GB" if i["wasted"] else "0 B"
     if i["code"] in ("NOT_IN_PLEX_FOLDER", "NOT_IN_PLEX"): i.update(fixable=False, fix_kind="", bulk=False, removable=False, wait="", pack=None)   # the app never offers a fix for these
+    i["skip_dir"] = f"/data/torrents/tv/Show {n:04d}" if i["code"] in ("NOT_IN_PLEX_FOLDER", "OTHER") else ""   # #38: a folder to skip only on the rows about a whole folder
     items.append(i)
 s["items"] = items; s["counts"] = {}; s["wasted_by"] = {}
 for i in items: s["counts"][i["code"]] = s["counts"].get(i["code"], 0) + 1; s["wasted_by"][i["code"]] = s["wasted_by"].get(i["code"], 0) + i["wasted"]
@@ -81,4 +82,24 @@ write("live", e)
 # busy: a relink is comparing two big files right now (P3.3): its row shows the progress instead of a button
 e = copy.deepcopy(e); e["state"]["fixing"] = {"path": rl["path"], "since": 1, "done": rl["size"] // 4, "total": rl["size"], "last": None}
 write("busy", e)
-print("edge fixtures written: tidy, empty, huge, down, errors, live, busy")
+# skipped (#38): a folder outside Plex's folders with three rows (one Skip button above the table for all three), two folders already skipped
+# (one of them outside the scanned folders, which the page says), and a download tied to a skipped folder
+e = copy.deepcopy(base); s = e["state"]
+src = next(i for i in s["items"] if i.get("skip_dir") and i["code"] == "NOT_IN_PLEX_FOLDER"); kids = src["skip_dir"]
+for n, name in enumerate(("Second Film (2021)", "Third Film (2022)")):
+    i = copy.deepcopy(src); i["path"] = f"{kids}/{name}/{name}.mkv"; i["title"] = name; i["size"] += n + 1; s["items"].append(i)
+link = copy.deepcopy(next(i for i in s["items"] if i["kind"] == "download")); link.update(path="/data/torrents/movies/Home.Clip.2019.mkv", title="Home Clip 2019", code="SKIPPED_LINK", label="Tied to a skipped folder", wasted=0, wasted_h="0 B", needs_you=False, fixable=False, fix_kind="", bulk=False, removable=False, wait="", pack=None, skip_dir="", twin=None, twin_title=None,
+                                                                                         plain="This download has another name the scan does not see, most likely in a folder you skipped, so removing it would free no space. It is not counted as waste and nothing is offered for it. Take the folder off the skip list and the next scan judges it again.")
+s["items"].append(link); s["labels"]["SKIPPED_LINK"] = "Tied to a skipped folder"; s["counts"] = {}
+for i in s["items"]: s["counts"][i["code"]] = s["counts"].get(i["code"], 0) + 1
+out = "This folder is not inside any folder Dedupearr scans, so the scan never looks there anyway."
+sk = {"folders": [{"path": "/data/media/home-videos", "note": "", "rows": 12}, {"path": "/elsewhere/clips", "note": out, "rows": 0}], "locked": False, "source": "page", "left_out": []}
+s["skip"] = copy.deepcopy(sk); e["setup"]["skip"] = copy.deepcopy(sk)
+next(i for i in e["settings"]["items"] if i["name"] == "SKIP_DIRS").update(value="/data/media/home-videos,/elsewhere/clips", source="page", notes=[f"/elsewhere/clips: {out}"])
+e["about"]["health"].append({"level": "warn", "text": f"The scan skips 2 folders, and nothing in them is judged or fixed: /data/media/home-videos (12 rows left the list); /elsewhere/clips (0 rows left the list): {out}."})
+write("skipped", e)
+# skiplocked: the same, with the list set on the container: no Skip button anywhere, Setup says where to change it, a bad entry is named
+e = copy.deepcopy(e); sk = dict(sk, locked=True, source="container", left_out=["data/media/clips: Write each folder as a full path that starts with /, for example /data/media/home-videos."])
+e["state"]["skip"] = copy.deepcopy(sk); e["setup"]["skip"] = copy.deepcopy(sk); next(i for i in e["settings"]["items"] if i["name"] == "SKIP_DIRS").update(source="container", locked=True)
+write("skiplocked", e)
+print("edge fixtures written: tidy, empty, huge, down, errors, live, busy, skipped, skiplocked")

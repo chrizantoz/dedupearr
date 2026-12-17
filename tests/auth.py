@@ -148,13 +148,13 @@ for hd, why in (({"Origin": "https://evil.example"}, "another site"), ({"Origin"
                 ({"Referer": "https://evil.example/page"}, "a Referer of another site"), ({"Sec-Fetch-Site": "cross-site"}, "the browser says cross-site")):
     st, h, j = send("/api/purge", {"sure": True}, {**J, **hd}); check(f"no account: JSON to Delete all now from a page elsewhere is refused in words ({why})", st == 403 and os.path.exists(dest) and j["error"].endswith("."), (st, j))
 for p_, body_, what in (("/api/purge", {"sure": True}, "holding bin can only be emptied"), ("/api/fix", {"path": orig}, "Fixes can only be run"), ("/api/fix_all", {"paths": [orig]}, "Fixes can only be run"),
-                        ("/api/restore", {"id": hid}, "put back"), ("/api/ignore", {"path": orig}, "hidden"), ("/api/scan", {}, "scan"), ("/api/local_login", {"on": True}, "setting")):
+                        ("/api/restore", {"id": hid}, "put back"), ("/api/ignore", {"path": orig}, "hidden"), ("/api/skip", {"folder": os.path.join(TMP, "data", "kids")}, "skipped"), ("/api/scan", {}, "scan"), ("/api/local_login", {"on": True}, "setting")):
     st, h, j = send(p_, body_, {**J, "X-Forwarded-For": "203.0.113.4"})
     check(f"no account: {p_} through a reverse proxy is refused like the settings, in words", st == 403 and "own network" in j["error"] and "Protect the page" in j["error"] and what in j["error"], (st, j))
     st, h, j = send(p_, body_, {**J, "Host": "dedupearr.example.com", "Origin": "https://dedupearr.example.com"})
     check(f"no account: {p_} through a proxy on the same machine that adds no header (127.0.0.1, the domain in Host) is refused too", st == 403 and "own network" in j["error"], (st, j))
 st, h, j = send("/api/settings", {"set": {"RECYCLE_DAYS": "7"}}, {**J, "Host": "dedupearr.example.com"}); check("... and so are the settings", st == 403 and d.RECYCLE_DAYS == 30, (st, j))
-check("nothing above moved, deleted, hid or switched anything", os.path.exists(dest) and not os.path.exists(orig) and d.local_no_login() == lnl0 and not d.SCANNING["on"])
+check("nothing above moved, deleted, hid or switched anything", os.path.exists(dest) and not os.path.exists(orig) and d.local_no_login() == lnl0 and not d.SCANNING["on"] and d.SKIP_DIRS == [])
 c_ = d.db(); check("... and nothing was hidden", not c_.execute("SELECT 1 FROM ignored").fetchone()); c_.close()
 st, h, j = send("/api/restore", {"id": hid}, PAGE); check("no account: Put back from the page at home works", st == 200 and os.path.exists(orig) and not os.path.exists(dest), (st, j))
 hid2, dest2, _ = plant("Planted.Show.S01E02.mkv")

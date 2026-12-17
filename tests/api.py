@@ -35,8 +35,10 @@ check("scan finished and the state carries items", j["last_run"] and j["last_run
 check("the fixtures carry at least one row that waits for seeding, with its reason", any(i.get("wait") for i in j["items"]))
 check("the fixtures carry client states and at least one 'can go now'", any(i["client_text"] for i in j["items"]) and any(i["removable"] and i["needs_you"] for i in j["items"]))
 item = next(i for i in j["items"] if i["code"] == "DUPLICATE_COPY")
-need = {"path", "code", "label", "title", "plain", "evidence", "size", "wasted", "size_h", "wasted_h", "twin", "twin_title", "needs_you", "ignored", "kind", "client_text", "removable"}
+need = {"path", "code", "label", "title", "plain", "evidence", "size", "wasted", "size_h", "wasted_h", "twin", "twin_title", "needs_you", "ignored", "kind", "client_text", "removable", "skip_dir"}
 check("every item has every field the page reads", all(need <= set(i) for i in j["items"]), need - set(item))
+check("the state lists the folders the scan skips, and a row outside Plex's folders carries the folder its Skip button skips (#38)", isinstance(j.get("skip"), dict) and {"folders", "locked", "left_out"} <= set(j["skip"])
+      and any(i["skip_dir"] == os.path.join(DATA, "media", "kids") for i in j["items"] if i["code"] == "NOT_IN_PLEX_FOLDER"), j.get("skip"))
 check("counts, wasted_by and labels agree on codes", set(j["counts"]) <= set(j["labels"]) and set(j["wasted_by"]) == set(j["counts"]))
 st, j2 = post("/api/ignore", {"path": item["path"]}); check("ignore answers in plain words", st == 200 and "hidden" in j2["note"], j2)
 st, j3 = get("/api/state"); it = next(i for i in j3["items"] if i["path"] == item["path"])
@@ -60,7 +62,7 @@ except urllib.error.HTTPError as e: check("unknown routes answer 404", e.code ==
 # fixtures for the UI bot
 fx = os.path.join(ROOT, "uibot", "fixtures"); os.makedirs(fx, exist_ok=True)
 st, state_json = get("/api/state")
-for i in state_json["items"]: i["path"] = i["path"].replace(DATA, "/data"); i["twin"] = i["twin"].replace(DATA, "/data") if i["twin"] else None
+for i in state_json["items"]: i["path"] = i["path"].replace(DATA, "/data"); i["twin"] = i["twin"].replace(DATA, "/data") if i["twin"] else None; i["skip_dir"] = i["skip_dir"].replace(DATA, "/data")
 state_json["roots"] = ["/data"]; [dk.__setitem__("root", "/data") for dk in state_json["disks"]]
 json.dump(state_json, open(os.path.join(fx, "state.json"), "w"), indent=1, default=str)
 j7["settings"]["SCAN_ROOTS"] = ["/data"]; json.dump(j7, open(os.path.join(fx, "about.json"), "w"), indent=1, default=str)

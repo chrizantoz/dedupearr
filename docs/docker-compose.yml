@@ -9,5 +9,6 @@ services:
     environment:
       RECYCLE_DAYS: "30"
       SCAN_TIME: "04:30"
+      # SKIP_DIRS: "/data/media/home-videos"   # optional: folders the scan skips (also set from the page with Skip this folder)
       TZ: "America/Winnipeg"
     restart: unless-stopped

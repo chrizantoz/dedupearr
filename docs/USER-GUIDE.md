@@ -43,9 +43,10 @@ Each row is one file with a coloured chip:
 | ⚪ **Looks alike** | same size as a library file but different content | not a duplicate; worth a look if you expected one copy |
 | ⚪ **Old recycle-bin file** | in a recycle bin longer than your rule (30 days by default), counted from the day it got there, not from the file's own date | empty it |
 | 🟢 **In the recycle bin** | in a recycle bin, within the rule | nothing yet |
-| 🟡 **Outside Plex's folders** | only with Plex connected: a library file in a folder none of your Plex libraries looks in, so Plex never shows it | add the folder to a Plex library, or move the file into a folder Plex already has; press **Ignore** if the folder is meant to stay out of Plex. No space is wasted |
+| 🟡 **Outside Plex's folders** | only with Plex connected: a library file in a folder none of your Plex libraries looks in, so Plex never shows it | add the folder to a Plex library, or move the file into a folder Plex already has; press **Skip this folder** (or **Ignore** for one file) if the folder is meant to stay out of Plex. No space is wasted |
 | ⚪ **Plex does not show it** | only with Plex connected: a library file inside a Plex folder that Plex has not indexed. Usually a name Plex cannot match, a trailer or other extra, or a scan that has not run | rename it the way Plex expects, or run a library scan in Plex. A note, not a decision; a file less than a day old is never called this |
-| 🔴 **Unsorted folder** | the folder name does not say whether this is library, downloads or a recycle bin | tell Dedupearr with `LIBRARY_DIRS`, `DOWNLOAD_DIRS` or `RECYCLE_DIRS` |
+| 🔴 **Unsorted folder** | the folder name does not say whether this is library, downloads or a recycle bin | tell Dedupearr with `LIBRARY_DIRS`, `DOWNLOAD_DIRS` or `RECYCLE_DIRS`, or press **Skip this folder** |
+| ⚪ **Tied to a skipped folder** | a download with another name the scan does not see while a folder you skipped is on the same disk, or one an arr imported into a skipped folder | nothing; take the folder off the skip list and the next scan judges it again |
 
 Each row has one plain sentence that says what the file is and what would change. Download rows also show what the client says ("Deluge: seeding, ratio 1.31, 3 days"). Dedupearr reads Deluge, NZBGet, qBittorrent, rTorrent, Transmission and SABnzbd. Connect Sonarr or Radarr and it finds them on the arrs' own *Download Clients* page; a client that needs a password or API key still needs it typed in, because the arrs never share those. A row from rTorrent or Transmission whose seeding is done says **Remove it in rTorrent first**: Dedupearr reads those two but does not remove torrents from them yet, so it never moves a file they still expect to find and a **can go now** chip when your seeding rule is met, or when nothing holds the file at all. An **evidence** link underneath opens the numbers: the inodes, link counts, sizes and whether the checksums matched, plus the path of the other file when there is one.
 
@@ -80,6 +81,7 @@ Anything none of these explain is **Other**, for example a software download.
 
 - **Scan now** (header): starts a scan straight away; the header shows the phase and the file count while it runs, and the page refreshes itself.
 - **Ignore** (on a row that needs a decision): hides the row from *Needs a decision*; it stays under *Everything* with an *ignored* chip and an **Un-ignore** button.
+- **Skip this folder** (on a row outside Plex's folders or in an unsorted folder, and as **Skip "name" ×N** above the list when two or more rows share the folder): the first press says which folder and how many rows go and asks again; the second puts the folder on the skip list. Its rows leave the list at once, the scan never looks inside it again, and nothing in it is ever fixed. The message carries **Undo**, which brings exactly those rows back; **Scan it again** on the Setup tab does the same later. See *Folders the scan skips* below.
 - **evidence** (under a sentence): shows the numbers behind the verdict.
 - **Preview fix** (on a row that can be fixed): shows the exact steps the fix would take and the space it frees. In dry run, the default, that is all it does; nothing is moved. When fixes are switched on (`FIX_MODE=on`), the fixes that have passed their safety checks become real: today that is **Move to holding bin** on an orphan and **Remove torrent, move to holding bin** on a leftover or second copy whose seeding is done. Press it twice (the first press asks *Sure?*). The file moves into the holding bin; nothing is deleted. For a torrent, Dedupearr first asks the client again whether it is still past your seeding rule, then tells it to forget the torrent and keep its files; if the client refuses, the file goes straight back. A torrent that holds other large files is left alone. **Put back** returns the file, not the torrent. The other fixes (relink, empty an old bin) keep showing their plan as a dry run until their own checks pass.
 - **Make them one file** (on a download that is an identical second copy of a library file, when fixes are switched on): compares the two files byte for byte, which takes a few minutes for a big file and shows its progress on the row. Then the download copy moves to the holding bin and its name becomes a hardlink to the library file, so the space is used once and a download client keeps seeding. Nothing waits for the seeding rule here, because nothing stops seeding. If the two files sit on different disks of a pool the link cannot be made; the copy goes straight back and the page says so. Put back on the Actions tab swaps the old copy back in.
@@ -89,6 +91,18 @@ Anything none of these explain is **Other**, for example a software download.
 - **Put back** (Actions tab): returns a held file to its old place. It refuses when something new already sits there, and it cannot bring back a file whose days have run out.
 
 That is all of them.
+
+## 🙈 Folders the scan skips
+
+Some folders are kept out of Plex on purpose: home videos, a folder for the children's tablet, clips you keep but never watch in Plex. With Plex connected, every file in such a folder is *Outside Plex's folders*, every night. **Skip this folder** on one of those rows (or `SKIP_DIRS` on the container) tells Dedupearr to leave the folder alone:
+
+- The scan never lists the folder or anything inside it, and no fix ever moves, links or removes a file in it.
+- Its rows leave the list at once, not at the next scan. Taking the folder off the list (**Undo** in the message, **Scan it again** on the Setup tab, or the Settings tab) brings back exactly those rows; a file that changed meanwhile, or arrived, waits for the next scan.
+- Skipping never makes a file elsewhere look free. A download whose other name may sit in the skipped folder, one an arr imported into it, or one whose torrent also holds files in it is never waste and never fixed: it shows as *Tied to a skipped folder*, or its row says *Tied to a folder you skipped* where the button would be.
+- A skip is never invisible: the Files tab names the skipped folders above the list, and the Setup and About tabs list each one with the number of rows it took off the list.
+- A folder outside every scanned folder is taken, and the page says the scan never looks there anyway. A folder that is not there says so too (capitals count).
+
+The button is offered for the highest folder below your scanned folder that holds only that kind of file (library files, or unsorted files) and none of Plex's folders, so a press never hides a download or a recycle bin. When `SKIP_DIRS` is set on the container, the page shows the list and changes nothing.
 
 ## 🌙 What runs by itself every night
 
@@ -106,7 +120,7 @@ A fix never deletes. It moves the file to `HOLDING_DIR` (by default `.dedupearr-
 
 Dedupearr can ask Plex which of your library files it actually shows. On the **Setup** tab, type Plex's address (such as `http://192.168.1.10:32400`) and its token into the Plex block, press **Save**, then **Test**: it answers with the names of your Plex libraries. (To find the token: in Plex, open any film's **Get Info → View XML**; the address of the page that opens ends in `X-Plex-Token=…`.) The next scan then compares your library with Plex:
 
-- **Outside Plex's folders** means the file sits in a folder none of your Plex libraries looks in. It is in your library, it takes space, and nobody can watch it in Plex. This is almost always a whole folder, so it is listed under *Needs a decision*: add the folder to a Plex library, or press **Ignore** on files that are meant to stay out of Plex.
+- **Outside Plex's folders** means the file sits in a folder none of your Plex libraries looks in. It is in your library, it takes space, and nobody can watch it in Plex. This is almost always a whole folder, so it is listed under *Needs a decision*: add the folder to a Plex library, or press **Skip this folder** when the whole folder is meant to stay out of Plex (**Ignore** hides one file).
 - **Plex does not show it** means the folder is one Plex looks in, but this file is not in Plex's list. Usually Plex could not match the name, or the file is a trailer or other extra, which Plex files under its film. It is a note, not a decision. A file that got to the library less than a day ago is never called this, because Plex may not have scanned yet. The day counts from when the file got there, not from its own date, so a film imported today gets its day too.
 
 Neither wastes space, and neither has a fix button: the change is made in Plex, or by renaming or moving the file. The **Not in Plex** filter lists both kinds.
