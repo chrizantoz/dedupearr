@@ -1071,6 +1071,7 @@ def scan(c=None, now=None):
         c.commit(); SCANNING["phase"] = "asking the download clients and the arrs"
         ctx = gather_context(frozenset(r[0] for r in c.execute("SELECT path FROM file"))); SCANNING["phase"] = "judging"
         wasted = judge(c, now, ctx)
+        kv_set(c, "hidden_library", json.dumps(hidden_library(c)))   # #29: hidden folders judged as library, for About
         c.execute("INSERT INTO run(started,finished,files,bytes,wasted,note) VALUES(?,?,?,?,?,?)", (started, time.time(), n, total, wasted, "ok"))
         c.commit(); log(f"scan done: {n} files, {human(total)}, {human(wasted)} that can come back")
         return {"files": n, "bytes": total, "wasted": wasted}
@@ -2005,7 +2006,7 @@ def about(c):
                          "SEED_MIN_RATIO": SEED_MIN_RATIO, "SEED_MIN_DAYS": SEED_MIN_DAYS, "SEED_RULE": SEED_RULE, "SKIP_DIRS": SKIP_DIRS, "CLIENT_PATH_MAP": CLIENT_PATH_MAP, "PLEX_PATH_MAP": PLEX_PATH_MAP, "FIX_MODE": FIX_MODE, "HOLDING_DIR": HOLDING_DIR, "HOLD_DAYS": HOLD_DAYS,
                          "connections": {**{a: (c["url"] or "not set") for a, c in ARRS.items()}, **{n: (c["url"] or "not set") for n, c in CLIENTS.items()}, "Auditarr": AUDITARR_URL or "not set", "Plex": PLEX_URL or "not set"}},
             "runs": [dict(r) for r in c.execute("SELECT * FROM run ORDER BY id DESC LIMIT 30")], "log": LOG[-60:], "errors": errors_recent()[-30:],
-            "links": {"source": "https://github.com/chrizantoz/dedupearr", "auditarr": "https://github.com/chrizantoz/auditarr"}}
+            "links": {"source": "https://github.com/chrizantoz/dedupearr", "auditarr": "https://github.com/chrizantoz/auditarr"}, "hidden_library": hidden_info(c)}
 
 # ------------------------------------------------------------------------------------------------------------------- the morning message (P2.6)
 # One message a day, after the nightly scan: what needs you, how much space can come back, what was moved since yesterday, what waits in the holding bin.
@@ -2450,6 +2451,31 @@ def skip_info(c):
     entries of the container's SKIP_DIRS that could not be used. Never hidden: a skip nobody sees would look like files that vanished."""
     raw, src = setting("SKIP_DIRS"); n = {r["folder"]: r["n"] for r in c.execute("SELECT folder, COUNT(*) AS n FROM skipped_row GROUP BY folder")}
     return {"folders": [{"path": f, "note": skip_note(f), "rows": n.get(f, 0)} for f in SKIP_DIRS], "locked": group_locked("SKIP_DIRS"), "source": src, "left_out": parse_skip(raw)[1]}
+def hidden_library(c):
+    """#29: the hidden folders (a name that starts with a dot) that the scan judged as library, each top-most one once, with its files and size
+    (a file with two names in it counted once). Such a folder is usually another app's bin or cache: Auditarr's trash went unnoticed this way.
+    A folder named in LIBRARY_DIRS, or one above it, was chosen on purpose; a skipped folder is never walked, so nothing in it is here."""
+    roots = scan_roots(); chosen = [os.path.normpath(x) for x in LIBRARY_DIRS]; out = {}; seen = set()
+    for r in c.execute("SELECT path, dev, ino, size FROM file WHERE kind='library'"):
+        root = next((x for x in roots if inside(r["path"], x)), "")
+        if not root: continue
+        d = root
+        for part in os.path.relpath(r["path"], root).split("/")[:-1]:
+            d = os.path.join(d, part)
+            if part.startswith(".") and not any(inside(x, d) for x in chosen): break
+        else: continue
+        f = out.setdefault(d, {"path": d, "files": 0, "bytes": 0}); f["files"] += 1
+        if (d, r["dev"], r["ino"]) not in seen: seen.add((d, r["dev"], r["ino"])); f["bytes"] += r["size"]
+    return [dict(f, size_h=human(f["bytes"])) for f in sorted(out.values(), key=lambda f: (-f["bytes"], f["path"]))]
+def hidden_info(c):
+    """#29: for About: the hidden folders the last scan judged as library, without those skipped since, and one plain sentence about them."""
+    try: found = json.loads(kv_get(c, "hidden_library") or "[]")
+    except ValueError: found = []
+    folders = [f for f in found if isinstance(f, dict) and not skipped_folder(str(f.get("path") or ""))]; locked = group_locked("SKIP_DIRS"); n = len(folders)
+    text = (f"{'These hidden folders were' if n != 1 else 'This hidden folder was'} treated as part of your library: " + "; ".join(f"{f['path']} ({_files(f['files'])}, {f['size_h']})" for f in folders)
+            + f". {'They are' if n != 1 else 'It is'} often another app's bin or cache. If {'one' if n != 1 else 'it'} should not count, "
+            + ("add it to the folders to skip on the container." if locked else "skip it.")) if n else ""
+    return {"folders": folders, "locked": locked, "text": text}
 def skip_refusal(path, twin=None):
     """#38: why a fix may not touch this file (or the file it would be linked to), or ''. Asked by name, before any lock or look at the disk."""
     if skipped_folder(path): return SAY_SKIP_FIX

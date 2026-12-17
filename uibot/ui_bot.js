@@ -225,6 +225,10 @@ process.on("unhandledRejection", e => errors.push("unhandled: " + String(e && e.
   check("About settings never show a key or password", !/key|token|password|secret/i.test($("#settings").textContent));
   check("Space lists one row per kind of media", $$("#by-kind tr").length === Math.max(1, (data.state.categories || []).length), $$("#by-kind tr").length);
   check("runs table lists the scans", $$("#runs tr").length === data.about.runs.length);
+  const HL = data.about.hidden_library || {}, HF = HL.folders || [], hb = $("#hidden-skip button[data-skip]");   // #29: hidden folders judged as library
+  check("About shows the hidden folders judged as library only when there are some, with its sentence and one Skip each unless the container sets the list", $("#hidden-lib").hidden === !HF.length && (!HF.length || $("#hidden-text").textContent === HL.text) && $$("#hidden-skip button[data-skip]").length === (HL.locked ? 0 : HF.length), $("#hidden-text").textContent);
+  if (hb) { const f = hb.dataset.skip, n0 = posts.length; hb.click(); await sleep(30); check("About: the first press of Skip on a hidden folder names it and asks again", /Press again/.test(hb.textContent) && $("#hidden-hint").textContent.includes(f), $("#hidden-hint").textContent);
+    hb.click(); await sleep(80); check("About: the second press posts that folder to api/skip", posts.slice(n0).some(p => p.url.includes("api/skip") && JSON.parse(p.body).folder === f)); }
   check("About lists the recent errors, or says there are none", (data.about.errors || []).length ? $("#errors").textContent.split("\n").length === data.about.errors.length : /No errors/.test($("#errors").textContent), $("#errors").textContent.slice(0, 80));
   // Protect the page: open -> a form that posts the password; on -> the home-network box posts its change; set by the container -> no form
   const A = data.state.auth || {}; const box = $("#authbox");

@@ -97,9 +97,12 @@ sk = {"folders": [{"path": "/data/media/home-videos", "note": "", "rows": 12}, {
 s["skip"] = copy.deepcopy(sk); e["setup"]["skip"] = copy.deepcopy(sk)
 next(i for i in e["settings"]["items"] if i["name"] == "SKIP_DIRS").update(value="/data/media/home-videos,/elsewhere/clips", source="page", notes=[f"/elsewhere/clips: {out}"])
 e["about"]["health"].append({"level": "warn", "text": f"The scan skips 2 folders, and nothing in them is judged or fixed: /data/media/home-videos (12 rows left the list); /elsewhere/clips (0 rows left the list): {out}."})
+hid = {"path": "/data/media/.cache", "files": 2, "bytes": 3 * 10**9, "size_h": "3 GB"}   # #29: a hidden folder the scan judged as library, with its Skip button on About
+e["about"]["hidden_library"] = {"folders": [hid], "locked": False, "text": "This hidden folder was treated as part of your library: /data/media/.cache (2 files, 3 GB). It is often another app's bin or cache. If it should not count, skip it."}
 write("skipped", e)
 # skiplocked: the same, with the list set on the container: no Skip button anywhere, Setup says where to change it, a bad entry is named
 e = copy.deepcopy(e); sk = dict(sk, locked=True, source="container", left_out=["data/media/clips: Write each folder as a full path that starts with /, for example /data/media/home-videos."])
 e["state"]["skip"] = copy.deepcopy(sk); e["setup"]["skip"] = copy.deepcopy(sk); next(i for i in e["settings"]["items"] if i["name"] == "SKIP_DIRS").update(source="container", locked=True)
+e["about"]["hidden_library"].update(locked=True, text=e["about"]["hidden_library"]["text"].replace("skip it.", "add it to the folders to skip on the container."))
 write("skiplocked", e)
 print("edge fixtures written: tidy, empty, huge, down, errors, live, busy, skipped, skiplocked")
