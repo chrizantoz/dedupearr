@@ -55,12 +55,12 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("morning message counts a relink that came apart again", 'and not v.get("split"))   # the part of', ')   # the part of'),
     ("Move all shown says nothing about a relink that came apart again", 'if _j(r, "split") and r.get("code") == "DUPLICATE_COPY": skipped', 'if False: skipped'),
     ("Put back after a relink still calls the pair merged", 'c.execute("DELETE FROM merged WHERE held_id=?", (hid,)); ', ''),
-    ("remove fix rides along with 'Move all'", 'not (kind == "remove" and ci and ci.get("client") in REMOVE_READERS)', 'True'),
+    ("remove fix rides along with 'Move all'", 'not (kind == "remove" and ci and ckind(ci) in REMOVE_READERS)', 'True'),
     ("remove fix leaves the file in the bin when the client refuses", 'back, _ = restore_held(c, obj["held_id"])', 'back = 0'),
     ("failed usenet job called seeding only", 'elif is_usenet(ci) and ci.get("finished") and code in', 'elif False and is_usenet(ci) and ci.get("finished") and code in'),
     ("client reader: rTorrent ratio read as a whole number", '"ratio": _num(ratio) / 1000', '"ratio": _num(ratio)'),
     ("client reader: Transmission's own 'finished' trusted", 'done = _num(t.get("percentDone")) >= 1 and _num(t.get("leftUntilDone")) == 0', 'done = t.get("isFinished") is True'),
-    ("client reader: a switched-off client reported as broken", 'if name in soft:   # switched off in the arr', 'if False:   # switched off in the arr'),
+    ("client reader: a switched-off client reported as broken", 'if not must:   # switched off in the arr', 'if False:   # switched off in the arr'),
     ("client discovery from the arrs ignored", 'clients = {}; arr_down = []; found = read_arr_clients(arr_down);', 'clients = {}; arr_down = []; found = [];'),
     ("remove fix moves a file rTorrent still holds", 'if no_remove_call(ci): return 409, {"error": no_remove_sentence(ci)}', 'if False: return 409, {}'),
     ("extras called something to decide", 'if code == "DOWNLOAD_UNMATCHED" and not (is_usenet(ci) and ci.get("finished")) and (xk := extra_kind(r["path"])):', 'if False and (xk := ""):'),
@@ -93,7 +93,7 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("holding bin moves an orphan a torrent holds since the scan", 'if (err := changed_now(v["path"], v, fresh, "bin")): return 409', 'if False: return 409'),
     ("remove fix ignores a torrent added since the scan", 'if new: return f"{new[0][\'client\']} now holds this file', 'if False: return f"{new[0][\'client\']} now holds this file'),
     ("remove fix takes a pack although another torrent shares one of its files", 'if shared: return [], 0, f"another torrent also holds', 'if False: return [], 0, f"another torrent also holds'),
-    ("remove fix forgets a client found through an arr after a restart", 'saved = _saved_plan().get(kind) or {}', 'saved = {}'),
+    ("remove fix forgets a client found through an arr after a restart", 'for cid, s in _saved_plan().items():', 'for cid, s in {}.items():'),
     ("holding bin moves a file before its record is saved", 'MOVING.add(row["id"]); c.commit()   # marked as ours', 'MOVING.add(row["id"])   # marked as ours'),
     ("holding bin lets a scan settle a move under way", 'MOVING.add(row["id"]); c.commit()   # marked as ours', 'c.commit(); MOVING.add(row["id"])   # marked as ours'),
     ("holding bin lets another run settle a move under way", 'if info is not None and info.get("app") == LOCK_APP and age <= LOCK_STALE_H * 3600: continue', 'if False: continue'),
@@ -102,6 +102,12 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("holding bin forgets a move cut short by a crash", "for r in c.execute(\"SELECT * FROM held WHERE state='moving'\").fetchall():", "for r in []:"),
     ("relink leaves the download's name missing for a moment", 'os.link(path, dest); os.link(link_to, relink_tmp(path, hid)); os.rename(relink_tmp(path, hid), path)', 'os.rename(path, dest); os.link(link_to, path)'),
     ("relink goes on while a client downloads the file right now", 'if (err := changed_now(path, v, fresh, "relink")): return 409', 'if False: return 409'),
+    # D5 (2026-12-17): two clients of one kind are two clients
+    ("client plan: one address per kind again, a second qBittorrent dropped", 'if i["cid"] in read or (i["cid"] in soft and not f["enabled"]): continue', 'if any(x["kind"] == k for x, _ in read.values()) or (i["cid"] in soft and not f["enabled"]): continue'),
+    ("holding bin asks one client per kind right before a move", 'want = {cid: (cfg, True) for cid, (cfg, _) in read.items()}', 'want = {cid: (cfg, True) for cid, (cfg, _) in read.items() if cid == next(c2 for c2, (f2, _) in read.items() if f2["kind"] == cfg["kind"])}'),
+    ("remove fix tells the first client of the kind, not the one that holds the torrent", 'cfg = fresh["cfg"].get(cur.get("cid"))', 'cfg = next((x for x in fresh["cfg"].values() if x["kind"] == ckind(cur)), None)'),
+    ("client identity: the same torrent in two qBittorrents counted as one torrent", 'def _hid(h): return (str(h.get("cid") or h.get("client")), str(h.get("id")))', 'def _hid(h): return (ckind(h), str(h.get("id")))'),
+    ("client identity: two qBittorrents that answer differently read as one", 'sig = (cfg["kind"], frozenset((p, str(h.get("id"))) for p, lst in ans.items() for h in lst if isinstance(h, dict)))', 'sig = (cfg["kind"],)'),
 ]
 arg = sys.argv[1] if len(sys.argv) > 1 else str(datetime.date.today().timetuple().tm_yday % len(MUTANTS))
 todo = MUTANTS if arg == "all" else [] if arg == "anchors" else [MUTANTS[int(arg) % len(MUTANTS)]]

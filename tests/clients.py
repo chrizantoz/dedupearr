@@ -39,8 +39,8 @@ check("SABnzbd: a failed job nobody imported is a download to decide on, never s
       code("sab_failed") == "DOWNLOAD_UNMATCHED" and "SABnzbd marked it failed" in by[P["sab_failed"]]["plain"] and "seeding it" not in by[P["sab_failed"]]["plain"] and by[P["sab_failed"]]["removable"], by.get(P["sab_failed"], {}).get("plain"))
 check("SABnzbd's API key was asked for by name, never sent in the clear to the page", "test" not in json.dumps(d.state(c)["clients"]))
 dz = d.discovery()
-check("Radarr's switched-off rTorrent is not read (Sonarr's switched-on one is), and a kind Dedupearr cannot read is named on About",
-      any("cannot read yet" in n and "Flood" in n for n in dz["notes"]) and not any("rTorrent" in n and "switched off" in n for n in dz["notes"]), dz["notes"])
+check("Radarr's switched-off rTorrent at another address is asked once, briefly (D5: it may be a second rTorrent still running); silent, it is a quiet note that names its address; and a kind Dedupearr cannot read is named on About",
+      any("cannot read yet" in n and "Flood" in n for n in dz["notes"]) and any(n.startswith("rTorrent (127.0.0.1:9) is switched off in Radarr and did not answer") for n in dz["notes"]) and d.CLIENT_STATUS["rTorrent"]["ok"], dz["notes"])
 check("what the arrs list is kept without user names or passwords", dz["found"] and all("user" not in f and "password" not in json.dumps(f).lower().replace("passwords", "") for f in dz["found"]), dz["found"][:1])
 check("identical copy seeding past the rule: Stored twice, can go now", code("dup_dl") == "DUPLICATE_COPY" and by[P["dup_dl"]]["removable"] and "can go now" in by[P["dup_dl"]]["plain"], by.get(P["dup_dl"], {}).get("plain"))
 check("header-differs copy still seeding: Stored twice, header differs, not removable, the sentence names the rule", code("hdr_dl") == "DUPLICATE_HEADER" and not by[P["hdr_dl"]]["removable"] and "still seeding" in by[P["hdr_dl"]]["plain"] and "ratio 1" in by[P["hdr_dl"]]["plain"], by.get(P["hdr_dl"], {}).get("plain", "")[-200:])
@@ -115,7 +115,8 @@ d.CLIENT_STATUS.clear(); d.scan(now=now + 40); S3 = d.state(c); a3 = d.about(c)
 check("a client switched off in the arr and not running is a quiet note, not a fault, and the scan is fine", "Transmission" not in d.CLIENT_STATUS and S3["last_run"]["note"] == "ok" and any("Transmission is switched off in Sonarr" in h["text"] and h["level"] == "ok" for h in a3["health"]) and not any("could not be read" in h["text"] for h in a3["health"]), [h["text"][:70] for h in a3["health"]])
 rt = next(e for e in world["downloadclients"]["sonarr"] if e["implementation"] == "RTorrent"); rt["enable"] = False; next(f for f in rt["fields"] if f["name"] == "port")["value"] = 9
 read_, soft_, notes_ = d.plan_clients(d.read_arr_clients(), d.CLIENTS)
-check("plan: an address set here always wins over the arr's; a kind only switched off everywhere is asked softly", read_["Deluge"][1] == "container" and "rTorrent" in soft_ and "rTorrent" not in read_, (list(read_), list(soft_)))
+kinds_ = lambda p, k: [src for cfg, src in p.values() if cfg["kind"] == k]  # noqa: E731
+check("plan: one address set here and listed by an arr is asked once, as the one set here; a kind only switched off everywhere is asked softly", kinds_(read_, "Deluge") == ["container"] and kinds_(soft_, "rTorrent") and not kinds_(read_, "rTorrent"), (list(read_), list(soft_)))
 key = d.CLIENTS["SABnzbd"]["key"]; d.CLIENTS["SABnzbd"]["key"] = ""
 d.CLIENT_STATUS.clear(); d.scan(now=now + 50); d.CLIENTS["SABnzbd"]["key"] = key
 check("a client found in an arr that needs its key says the arr does not share keys and where to set it", not d.CLIENT_STATUS["SABnzbd"]["ok"] and "never share passwords or API keys" in d.CLIENT_STATUS["SABnzbd"]["note"], d.CLIENT_STATUS.get("SABnzbd"))
@@ -124,7 +125,7 @@ world["downloadclients"] = saved_dc; d.CLIENT_STATUS.clear(); d.scan(now=now + 6
 # ratio 0.02 go to the holding bin because Deluge was down during the scan. Until every client answers, no file in the download folders is free or has a button
 def rescan(t): d.CLIENT_STATUS.clear(); d.scan(now=now + t); s_ = d.state(c); return s_, {i["path"]: i for i in s_["items"]}
 dl = lambda b: [i for i in b.values() if i["kind"] == "download"]  # noqa: E731
-url = d.CLIENTS["Deluge"]["url"]; d.CLIENTS["Deluge"]["url"] = "http://127.0.0.1:9/deluge"; S4, by4 = rescan(70); a4 = d.about(c); d.CLIENTS["Deluge"]["url"] = url
+world["_down"] = {"deluge"}; S4, by4 = rescan(70); a4 = d.about(c); world.pop("_down")
 h4 = by4[P["hdr_dl"]]
 check("Deluge down at scan time: its private torrent at ratio 0.02 is not called free, has no button, and the row says why in words",
       h4["code"] == "DUPLICATE_HEADER" and not h4["removable"] and not h4["fixable"] and not h4["bulk"] and "is not known: Deluge could not be read in the last scan" in h4["plain"] and h4["wait"] == "Not known yet · Deluge was not read", (h4["plain"][-200:], h4["wait"]))
@@ -200,6 +201,54 @@ check("seeding clock: without a finish time the add time counts; a finish time i
 check("seeding clock: small gaps are not called a reset (finished 10 days ago, 4.9 seeded; 5 days ago, 0 seeded), a big one is (14 days ago, 6.9 seeded)", ck(4.9, 0, tn - 10 * day) == 0 and ck(0, 0, tn - 5 * day) == 0 and ck(6.9, 0, tn - 14 * day) == 1)
 check("seeding clock: a torrent still downloading, a usenet download and wounded dates never warn, and never crash", ck(0, tn - 45 * day, tn - 45 * day, finished=False) == 0 and ck(0, tn - 45 * day, 0, usenet=True) == 0 and ck(0, "x", None) == 0 and ck(0, float("nan"), {"a": 1}) == 0)
 rescan(150)
+# ---- D5 (2026-12-17): two clients of the same kind. One address per kind was read (the one set here, else an arr's first by priority), so a file only
+# a second qBittorrent held had no holder: an Orphan with a button, moved to the holding bin while that qBittorrent still seeded it
+s_ = socket.socket(); s_.bind(("127.0.0.1", 0)); port2 = s_.getsockname()[1]; s_.close()
+F2 = fake_disk.blob(f"{DATA}/torrents/movies/Second.Client.Film.2021.1080p/Second.Client.Film.2021.1080p.mkv", 19, "second-client")
+F2_LIB = fake_disk.blob(f"{DATA}/media/movies/Second Client Film (2021)/Second Client Film (2021).mkv", 19, "second-client")
+with open(F2_LIB, "r+b") as fh: fh.seek(100); fh.write(b"tagged-in-place")   # header differs: the download waits for its seeding, then goes through its client
+T2 = {"id": "2c1f0a", "name": "Second.Client.Film.2021.1080p", "save_path": f"{DATA}/torrents/movies", "files": ["Second.Client.Film.2021.1080p/Second.Client.Film.2021.1080p.mkv"], "state": "uploading", "ratio": 0.1, "seeding_time": 86400, "label": "movies", "private": True}
+w2 = {"qbit": [dict(T2)]}; srv2 = mock_clients.start(w2, port2); L1, L2 = f"qBittorrent (127.0.0.1:{port})", f"qBittorrent (127.0.0.1:{port2})"
+dc0 = json.loads(json.dumps(world["downloadclients"])); QB2 = mock_clients._dc("QBittorrent", True, 2, "/qbit", port=port2, host="127.0.0.1"); world["downloadclients"]["radarr"].append(QB2)
+S16, by16 = rescan(190); a16 = d.about(c); r16 = by16[F2]
+check("D5: a second qBittorrent that Radarr switches on is read beside the one set here: the file only it holds is no Orphan, has no button, and its row names that qBittorrent by address",
+      r16["code"] == "DUPLICATE_HEADER" and r16["wait"].startswith("Still seeding") and not (r16["removable"] or r16["fixable"] or r16["bulk"]) and (r16["client"] or {}).get("client") == L2 and L2 in r16["plain"], (r16["code"], r16.get("client"), r16["plain"][-160:]))
+check("... About has a line for each qBittorrent, told apart by address, and every client counts as heard from",
+      any(h["level"] == "ok" and h["text"].startswith(L1 + ": 0 torrents") for h in a16["health"]) and any(h["level"] == "ok" and h["text"].startswith(L2 + ": 1 torrents") for h in a16["health"]) and not d.clients_unknown(),
+      [h["text"][:70] for h in a16["health"] if "qBittorrent" in h["text"]])
+check("... a kind with one client keeps its plain name (Deluge, not Deluge with its address)", "Deluge" in d.CLIENT_STATUS and by16[P["hdr_dl"]]["client"]["client"] == "Deluge", sorted(d.CLIENT_STATUS))
+plan16 = json.loads(d.kv_get(c, "client_plan"))
+check("... both qBittorrents are remembered for after a restart, each by kind and address, never with a password", sum(1 for v in plan16.values() if v.get("kind") == "qBittorrent") == 2 and "password" not in json.dumps(plan16), sorted(plan16))
+qurl = d.CLIENTS["qBittorrent"]["url"]; d.CLIENTS["qBittorrent"]["url"] = ""; world["downloadclients"]["sonarr"].append(mock_clients._dc("QBittorrent", True, 1, "/qbit"))
+S17, by17 = rescan(200)
+check("... both found through the arrs, none set here: the arr's first by priority no longer hides the second", by17[F2]["code"] == "DUPLICATE_HEADER" and not by17[F2]["removable"] and (by17[F2]["client"] or {}).get("client") == L2 and {L1, L2} <= set(d.CLIENT_STATUS), (by17[F2]["code"], sorted(d.CLIENT_STATUS)))
+next(f for f in QB2["fields"] if f["name"] == "port")["value"] = 9; S18, by18 = rescan(210); a18 = d.about(c); L9 = "qBittorrent (127.0.0.1:9)"
+check("... the second qBittorrent not answering: no file in the download folders is free or has a button, and About and the rows name that qBittorrent",
+      not any(i["removable"] or i["fixable"] or i["bulk"] for i in dl(by18)) and any(h["level"] == "warn" and h["text"].startswith(L9 + " could not be read") for h in a18["health"])
+      and L9 in by18[P["hdr_dl"]]["wait"] and f"{L9} could not be read in the last scan" in by18[F2]["plain"], (by18[P["hdr_dl"]]["wait"], by18[F2]["plain"][-160:]))
+next(f for f in QB2["fields"] if f["name"] == "port")["value"] = port2
+w2["qbit"][0].update(ratio=2.5, seeding_time=30 * 86400, private=False); world["qbit"] = [dict(w2["qbit"][0]), {"id": "1a2b3c", "name": "Elsewhere.Pack", "save_path": f"{DATA}/torrents/movies", "files": ["Elsewhere.Pack.mkv"], "state": "uploading", "ratio": 3.0, "seeding_time": 40 * 86400, "label": ""}]
+S19, by19 = rescan(220); r19 = by19[F2]
+check("... the same torrent in both qBittorrents on one file is two torrents: past the rule in both, it can go, but the row says to remove it in both first",
+      r19["removable"] and not r19["fixable"] and len(r19["holders"] or []) == 2 and r19["wait"] == f"Shared by 2 torrents · remove them in {' and '.join(sorted([L1, L2]))} first (keep the files)", (r19["wait"], r19.get("holders")))
+d.CLIENTS["qBittorrent"]["url"] = qurl; world["downloadclients"] = json.loads(json.dumps(dc0)); world["qbit"] = [dict(w2["qbit"][0])]
+world["downloadclients"]["radarr"].append(mock_clients._dc("QBittorrent", True, 2, "/qbit", host="localhost"))
+S20, by20 = rescan(230); a20 = d.about(c); r20 = by20[F2]
+check("... one qBittorrent set here by one name and listed by Radarr by another (localhost) answers the same both times: one client, named plainly, its torrent not 'shared', and About says why",
+      sorted(k for k in d.CLIENT_STATUS if k.startswith("qBittorrent")) == ["qBittorrent"] and r20["holders"] is None and (r20["client"] or {}).get("client") == "qBittorrent" and r20["fixable"] and r20["fix_kind"] == "remove"
+      and any(h["level"] == "ok" and "answers with the same torrents" in h["text"] for h in a20["health"]), (sorted(d.CLIENT_STATUS), r20.get("holders"), [h["text"][:90] for h in a20["health"] if "qBittorrent" in h["text"]]))
+q_ = lambda url: {"kind": "qBittorrent", "url": url, "cid": d.client_id("qBittorrent", url), "label": "qBittorrent"}  # noqa: E731
+plan_ = [(q_("http://qbit:8080")["cid"], q_("http://qbit:8080"), "container", True), (q_("http://localhost:8080")["cid"], q_("http://localhost:8080"), "sonarr", True), (q_("http://localhost:8081")["cid"], q_("http://localhost:8081"), "radarr", True)]
+same_ = d.same_client(plan_, {plan_[0][0]: {"/x/a.mkv": [{"id": "h"}]}, plan_[1][0]: OSError("refused"), plan_[2][0]: OSError("refused")})
+check("... an arr's entry at localhost (only the arr's own container reaches it) that does not answer, beside a qBittorrent set here on the same port, is that qBittorrent; one on another port is not",
+      set(same_) == {plan_[1][0]}, same_)
+check("... an address is the same however it is written (case, a trailing slash, the default port, Transmission's RPC path) and never keeps a user or password",
+      d.client_id("qBittorrent", "HTTP://QBit:80/") == d.client_id("qBittorrent", "http://qbit") and d.client_id("Transmission", "http://h:9091") == d.client_id("Transmission", "http://h:9091/transmission/rpc")
+      and d.client_id("qBittorrent", "http://a:8080") != d.client_id("qBittorrent", "http://b:8080") and "secret" not in d.client_id("Deluge", "http://user:secret@h:8112"), "two ways of writing one address gave two identities, two addresses gave one, or a user name stayed in it")
+world["downloadclients"]["radarr"].append(mock_clients._dc("QBittorrent", True, 4, "/qbit", host="")); S21, by21 = rescan(240); a21 = d.about(c)
+check("... an arr listing a qBittorrent without an address Dedupearr can use, beside the one it reads: taken to be that one, and About says so",
+      not d.clients_unknown() and by21[F2]["removable"] and any(h["level"] == "ok" and "Radarr lists qBittorrent without an address" in h["text"] for h in a21["health"]), (d.clients_unknown(), [h["text"][:90] for h in a21["health"] if "address" in h["text"]]))
+world["downloadclients"] = json.loads(json.dumps(dc0)); world["qbit"] = []; srv2.shutdown(); srv2.server_close(); [(os.remove(f), os.rmdir(os.path.dirname(f))) for f in (F2, F2_LIB)]; rescan(250)
 # a client that stops answering: the scan still completes and About says so
 srv.shutdown(); srv.server_close(); d.CLIENT_STATUS.clear()
 r2 = d.scan(now=now + 60); S2 = d.state(c); a2 = d.about(c)

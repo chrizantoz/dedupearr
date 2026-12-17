@@ -5,7 +5,9 @@ not recorded from a real server). start(world, port) -> server; world = {"deluge
 "rtorrent": [...], "transmission": [...], "sab": [history], "arr": {app: [history records]}, "downloadclients": {app: [entries]}}.
 A download-client entry whose host is "@mock" points at this server, so discovery from the arrs finds the fake clients.
 Each torrent: {"id", "name", "save_path", "files": [relative paths], "state", "ratio", "seeding_time", "label", "finished"}; "added"/"completed"
-(epoch) default to the seeding time before now, so a test sets them only to make a seeding clock look reset (#50)."""
+(epoch) default to the seeding time before now, so a test sets them only to make a seeding clock look reset (#50).
+world["_down"] = {"deluge", "qbit", ...}: those clients answer 503 at their own address, so a test can take one client down without changing
+its address (D5: a changed address is another client)."""
 import json, re, threading, time, urllib.parse, xmlrpc.client
 from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 
@@ -158,7 +160,12 @@ def start(world, port=0, host="127.0.0.1", mangle_seed=None):
             self.end_headers(); self.wfile.write(b)
         def _body(self):
             n = int(self.headers.get("Content-Length") or 0); return self.rfile.read(n) if n else b""
+        def _down(self):
+            first = urllib.parse.urlparse(self.path).path.strip("/").split("/")[0]
+            if first in world.get("_down", ()): self._send(None, 503, b"<html><body><h1>503 Service Unavailable</h1></body></html>"); return True
+            return False
         def do_GET(self):
+            if self._down(): return
             u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
             if u.path.startswith("/qbit/api/v2/torrents/info"): return self._send([{"hash": t["id"], "name": t["name"], "save_path": t["save_path"], "state": t["state"], "ratio": t["ratio"], "seeding_time": t["seeding_time"], "category": t.get("label", ""), "progress": 1.0 if t.get("finished", True) else 0.5,
                                                                                     "added_on": int(t.get("added") or time.time() - t["seeding_time"] - 3600), "completion_on": int(t.get("completed") or time.time() - t["seeding_time"]) if t.get("finished", True) else -1} for t in world.get("qbit", [])])
@@ -202,7 +209,9 @@ def start(world, port=0, host="127.0.0.1", mangle_seed=None):
             b = (xmlrpc.client.dumps(fault) if fault else xmlrpc.client.dumps((result,), methodresponse=True, allow_none=True)).encode()
             self.send_response(200); self.send_header("Content-Type", "text/xml"); self.send_header("Content-Length", str(len(b))); self.end_headers(); self.wfile.write(b)
         def do_POST(self):
-            u = urllib.parse.urlparse(self.path); raw = self._body()
+            raw = self._body()
+            if self._down(): return
+            u = urllib.parse.urlparse(self.path)
             if u.path == "/deluge/json":
                 r = json.loads(raw or b"{}"); m = r.get("method"); p = r.get("params") or []; res = None
                 if m == "auth.login": res = (p[0] == "test"); self._cookie = "_session_id=abc; Path=/"
