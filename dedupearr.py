@@ -888,6 +888,7 @@ def db():
     hcols = {r[1] for r in c.execute("PRAGMA table_info(held)")}
     if "link_ino" not in hcols: c.execute("ALTER TABLE held ADD COLUMN link_ino INTEGER")   # P3.3: the hardlink a relink left at the old place
     if "torrent" not in hcols: c.execute("ALTER TABLE held ADD COLUMN torrent TEXT")   # D5: the torrent removed with the file, and the one client it was removed from
+    if "magnet" not in hcols: c.execute("ALTER TABLE held ADD COLUMN magnet TEXT")   # #24: the magnet link of the torrent the file came from, offered by Put back (never added to a client by Dedupearr)
     if "state" not in hcols: c.execute("ALTER TABLE held ADD COLUMN state TEXT")   # #47: 'moving' while a move is under way (written before the file moves), 'lost' when a cut-short move found the file at neither place; NULL = done
     cols = {r[1] for r in c.execute("PRAGMA table_info(verdict)")}
     for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT"), ("split", "TEXT"),
@@ -1578,7 +1579,7 @@ def _restore_held(c, hid):
     except OSError as e: return (409, {"error": READ_ONLY_NOTE}) if e.errno in (30, 13, 1) else (500, {"error": f"putting it back failed, nothing was changed: {e.strerror or e}"})
     c.execute("UPDATE held SET restored=? WHERE id=?", (time.time(), hid)); c.execute("DELETE FROM merged WHERE held_id=?", (hid,)); c.commit(); tidy_holding(os.path.dirname(r["held"]))   # #49: undone on purpose is not 'came apart'
     record_action(c, "on", "undo", r["orig"], f"put back from the holding bin (held {datetime.datetime.fromtimestamp(r['at']):%Y-%m-%d %H:%M})", "back in its old place; the next scan judges it again")
-    return 200, {"ok": True, "note": "Put back in its old place. The next scan judges it again."}
+    return 200, {"ok": True, "note": "Put back in its old place. The next scan judges it again.", **({"magnet": r["magnet"]} if r["magnet"] else {})}   # #24: the page still offers the link once the row has left the bin
 def tidy_holding(d):
     """Remove empty folders the holding bin made, never the bin itself."""
     top = os.path.normpath(HOLDING_DIR)
@@ -1616,13 +1617,36 @@ def holding(c, now=None):
     for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL ORDER BY at DESC").fetchall():
         left = max(0.0, HOLD_DAYS - (now - r["at"]) / 86400)
         out.append({"id": r["id"], "orig": r["orig"], "title": friendly_title(r["orig"]), "size": r["size"], "size_h": human(r["size"]), "kind": r["kind"], "why": r["why"],
-                    "when": datetime.datetime.fromtimestamp(r["at"]).isoformat(timespec="minutes"), "days_left": round(left, 1), "note": r["note"] or "", "torrent": _j(dict(r), "torrent")})
+                    "when": datetime.datetime.fromtimestamp(r["at"]).isoformat(timespec="minutes"), "days_left": round(left, 1), "note": r["note"] or "", "torrent": _j(dict(r), "torrent"), "magnet": r["magnet"] or ""})
     return {"items": out, "bytes": sum(i["size"] for i in out), "bytes_h": human(sum(i["size"] for i in out)), "days": HOLD_DAYS, "dir": HOLDING_DIR}
 
 REMOVE_READERS = {"Deluge": lambda: read_deluge(), "qBittorrent": lambda: read_qbit()}   # the kinds of client Dedupearr can tell to forget a torrent
 def torrent_ref(t):
     """D5: which torrent in which client, kept with a file in the holding bin: the client's name, kind and identity, the torrent's id and name."""
     return json.dumps({k: t.get(k) for k in ("client", "kind", "cid", "id", "name")})
+def magnet_link(t, given=None, trackers=()):
+    """#24: the magnet link of a torrent that leaves with a held file. The client's own link when it gives one for this info-hash; otherwise one
+    built from the info-hash and the name, with trackers only when the client reported them. None when the torrent has no info-hash to go by."""
+    h = str((t or {}).get("id") or "").strip()
+    if re.fullmatch(r"[0-9a-fA-F]{40}", h): xt = "urn:btih:" + h.lower()
+    elif re.fullmatch(r"[0-9a-fA-F]{64}", h): xt = "urn:btmh:1220" + h.lower()   # a v2-only torrent: its SHA-256 as a multihash
+    elif re.fullmatch(r"[A-Za-z2-7]{32}", h): xt = "urn:btih:" + h.upper()
+    else: return None
+    if isinstance(given, str) and given.startswith("magnet:?") and h.lower() in given.lower() and len(given) <= 8000: return given
+    return "magnet:?xt=" + xt + ("&dn=" + urllib.parse.quote(str(t["name"]), safe="") if t.get("name") else "") + "".join("&tr=" + urllib.parse.quote(u, safe="") for u in trackers if isinstance(u, str) and u)
+def torrent_magnet(t, cfg=None):
+    """#24: read only, right before a torrent is removed: ask its client for the torrent's magnet link (qBittorrent) or trackers (Deluge). Nothing
+    is ever added to a client. A client that does not answer still leaves a link built from the info-hash and the name."""
+    given, trackers = None, []
+    try:
+        if ckind(t) == "qBittorrent":
+            base, cj = qbit_session(cfg); h = str(t.get("id") or "").lower()
+            given = next((x.get("magnet_uri") for x in http_json(base + "/torrents/info?hashes=" + urllib.parse.quote(h), cj=cj) or [] if isinstance(x, dict) and str(x.get("hash") or "").lower() == h), None)
+        elif ckind(t) == "Deluge":
+            st = deluge_session(cfg)("core.get_torrent_status", [t["id"], ["trackers"]]) or {}
+            trackers = [x.get("url") for x in st.get("trackers") or [] if isinstance(x, dict)]
+    except Exception as e: log(f"magnet link: {t.get('client')} did not give one ({e}); it is built from the info-hash")
+    return magnet_link(t, given, trackers)
 def client_remove(ci, cfg=None):
     """Tell the client to forget one torrent and keep its files (the file itself is already in the holding bin). cfg: the address that was just asked."""
     if ckind(ci) == "Deluge":
@@ -1738,6 +1762,7 @@ def remove_fix(c, v, steps, now=None, fresh=None):
             if os.path.exists(q) and os.path.getsize(q) >= MIN_SIZE_MB * 1024 * 1024: others.append(q)
         torrent = cur
         if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)
+    mag = torrent_magnet(torrent, cfg) if torrent else magnet_link(ci) if ci and not is_usenet(ci) else None   # #24: asked while the torrent is still there; one already gone: the scan's record of it
     code, obj = hold_file(c, path, "remove", why, now)
     if code != 200: return code, obj
     if torrent:
@@ -1746,9 +1771,10 @@ def remove_fix(c, v, steps, now=None, fresh=None):
             back, _ = restore_held(c, obj["held_id"])
             record_action(c, "on", "remove", path, why, f"{torrent['client']} would not remove the torrent ({e}); the file was put back" if back == 200 else f"{torrent['client']} would not remove the torrent ({e}); the file waits in the holding bin, Put back returns it")
             return 502, {"error": f"{torrent['client']} would not remove the torrent ({e}). " + ("The file is back in its place; nothing was changed." if back == 200 else "The file waits in the holding bin; Put back (Actions tab) returns it.")}
-        c.execute("UPDATE held SET note=?, torrent=? WHERE id=?", (f"its torrent '{torrent['name']}' was removed from {torrent['client']}; Put back returns the file, not the torrent", torrent_ref(torrent), obj["held_id"])); c.commit()
+        c.execute("UPDATE held SET note=?, torrent=?, magnet=? WHERE id=?", (f"its torrent '{torrent['name']}' was removed from {torrent['client']}; Put back returns the file, not the torrent", torrent_ref(torrent), mag, obj["held_id"])); c.commit()
         record_action(c, "on", "remove", path, f"removed the torrent '{torrent['name']}' from {torrent['client']} (files kept)", "done; the file waits in the holding bin")
         obj["note"] = f"Removed the torrent from {torrent['client']} and moved the file to the holding bin. {obj['frees_h']} comes back after {HOLD_DAYS} days; Put back (Actions tab) returns the file until then, not the torrent."
+    elif mag: c.execute("UPDATE held SET magnet=? WHERE id=?", (mag, obj["held_id"])); c.commit()
     return 200, obj
 # ---------------------------------------------------------------------------------------------------------------- relink (P3.3)
 FIXING = {"path": None, "since": 0, "done": 0, "total": 0, "last": None}   # one long fix at a time; the page shows its progress and its result
@@ -1834,14 +1860,14 @@ def remove_pack(c, v, torrent, paths, why, now=None, cfg=None):
         ok = all(restore_held(c, h)[0] == 200 for h in reversed(held))
         record_action(c, "on", "remove", v["path"], why, msg + ("; every file was put back" if ok else "; some files wait in the holding bin, Put back returns them"))
         return code, {"error": msg[0].upper() + msg[1:] + ". " + ("Every file is back in its place; nothing was changed." if ok else "Some files wait in the holding bin; Put back (Actions tab) returns them.")}
-    freed = 0
+    freed = 0; mag = torrent_magnet(torrent, cfg)   # #24: asked before anything moves, while the torrent is still in its client
     for p in hold:
         code, obj = hold_file(c, p, "remove", f"{rows[p]['code']}: part of the torrent '{torrent['name']}', removed as a whole", now)
         if code != 200: return back(f"one file of the torrent could not be moved ({obj.get('error', '')})", code)
         held.append(obj["held_id"]); freed += obj["frees"]
     try: client_remove(torrent, cfg)
     except Exception as e: return back(f"{torrent['client']} would not remove the torrent ({e})", 502)
-    c.execute(f"UPDATE held SET note=?, torrent=? WHERE id IN ({','.join('?' * len(held))})", [f"its torrent '{torrent['name']}' was removed from {torrent['client']}; Put back returns the file, not the torrent", torrent_ref(torrent)] + held); c.commit()
+    c.execute(f"UPDATE held SET note=?, torrent=?, magnet=? WHERE id IN ({','.join('?' * len(held))})", [f"its torrent '{torrent['name']}' was removed from {torrent['client']}; Put back returns the file, not the torrent", torrent_ref(torrent), mag] + held); c.commit()
     record_action(c, "on", "remove", v["path"], f"removed the torrent '{torrent['name']}' from {torrent['client']} (files kept)", f"done; {len(held)} files wait in the holding bin" + (f", {stay} linked to the library stayed" if stay else ""))
     return 200, {"ok": True, "dry_run": False, "held_ids": held, "files": len(held), "frees": freed, "frees_h": human(freed),
                  "note": f"Removed the torrent from {torrent['client']} and moved its {len(held)} files to the holding bin" + (f"; {stay} that {'are' if stay != 1 else 'is'} linked to the library stayed" if stay else "") + f". {human(freed)} comes back after {HOLD_DAYS} days; Put back (Actions tab) returns each file until then, not the torrent."}
