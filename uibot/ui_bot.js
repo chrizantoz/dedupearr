@@ -19,7 +19,7 @@ const dom = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true
       if (u.includes("api/scan")) return body({ ok: true, note: "scan started; the page updates itself" });
       if (u.includes("api/fix")) return body({ ok: true, dry_run: true, kind: "remove", steps: ["Ask Deluge to remove the torrent without deleting its files.", "Move the file into the holding bin (nothing is deleted).", "Keep it for 14 days, then delete it, unless you press Undo."], frees: 1, frees_h: "4.2 MB", note: "Dry run: nothing was changed." });
       if (u.includes("api/purge")) { const h = (data.state.holding || {}).items || []; const n = h.length; h.length = 0; if (data.state.holding) { data.state.holding.bytes = 0; data.state.holding.bytes_h = "0 B"; } return body({ ok: true, done: n, left: 0, note: `Deleted ${n} files from the holding bin for good.` }); }
-      if (u.includes("api/restore")) { const id = JSON.parse(opts.body).id; const h = (data.state.holding || {}).items || []; const k = h.findIndex(x => x.id === id); if (k >= 0) h.splice(k, 1); return body({ ok: true, note: "Put back in its old place. The next scan judges it again." }); }
+      if (u.includes("api/restore")) { const id = JSON.parse(opts.body).id; const h = (data.state.holding || {}).items || []; const k = h.findIndex(x => x.id === id); const mg = k >= 0 ? h[k].magnet : ""; if (k >= 0) h.splice(k, 1); return body({ ok: true, note: "Put back in its old place. The next scan judges it again.", ...(mg ? { magnet: mg } : {}) }); }
       if (u.includes("api/setup/test")) return body({ ok: true, note: JSON.parse(opts.body).name + " answered (version 4.0.0)." });
       if (u.includes("api/settings")) return body({ ok: true, note: "Saved. The next scan uses it; press Scan now to see the change." });
       if (u.includes("api/setpassword")) return body({ ok: true, note: "Sign-in is on. This browser stays signed in; others are asked." });
@@ -162,6 +162,22 @@ process.on("unhandledRejection", e => errors.push("unhandled: " + String(e && e.
   if (held) {
     const rb = $("#hold-rows button[data-restore]"); const rid = +rb.dataset.restore; rb.click(); await sleep(120);
     check("Put back posts the held file's id and the row leaves the bin", posts.some(p => p.url.includes("api/restore") && JSON.parse(p.body).id === rid) && $$("#hold-rows button[data-restore]").length === held - 1, $$("#hold-rows button[data-restore]").length);
+  }
+  if (data.state.holding && Array.isArray(data.state.holding.items) && EDGE !== "down") {   // #24: a held file whose torrent was removed offers its magnet link; a held orphan shows nothing
+    const MAG = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=Bot.Magnet", SAY = /This file came from a torrent that was removed\. To seed it again, add this link in your client after putting the file back\./;
+    data.state.holding.items.push({ id: 9101, orig: "/data/torrents/tv/Bot.Magnet.mkv", title: "Bot Magnet", size: 1000, size_h: "1 KB", kind: "remove", why: "a second copy", when: "2026-11-24T10:00", days_left: 13.5, note: "", magnet: MAG },
+      { id: 9102, orig: "/data/torrents/tv/Bot.Orphan.mkv", title: "Bot Orphan", size: 1000, size_h: "1 KB", kind: "bin", why: "nothing uses it", when: "2026-11-24T10:00", days_left: 13.5, note: "", magnet: "javascript:alert(1)" });
+    await w.eval("load()"); $("nav button[data-tab=actions]").click(); await sleep(80);
+    const rowOf = id => { const b = $(`#hold-rows button[data-restore='${id}']`); return b ? b.closest("tr") : null; }, r1 = rowOf(9101), r2 = rowOf(9102);
+    check("a held file whose torrent was removed shows 'Copy magnet link' and the plain sentence; a held orphan (or a link that is no magnet link) shows neither",
+      !!r1 && !!r2 && r1.querySelector("button[data-magnet]") && r1.querySelector("button[data-magnet]").textContent === "Copy magnet link" && SAY.test(r1.textContent) && !r2.querySelector("button[data-magnet]") && !SAY.test(r2.textContent), r1 && r1.textContent);
+    let copied = ""; Object.defineProperty(w.navigator, "clipboard", { value: { writeText: async t => { copied = t; } }, configurable: true }); const np = posts.length;
+    if (r1 && r1.querySelector("button[data-magnet]")) { r1.querySelector("button[data-magnet]").click(); await sleep(60); }
+    check("Copy magnet link copies the stored link, says so, and posts nothing (no client is ever asked to add it)", copied === MAG && posts.length === np && /copied/.test($("#toast").textContent), copied);
+    if (r1) { r1.querySelector("button[data-restore]").click(); await sleep(120); }
+    const hb = $("#hold-back button[data-magnet]");
+    check("after Put back the link and the sentence are still offered below the bin", !!$("#hold-back") && !$("#hold-back").hidden && !!hb && hb.dataset.magnet === MAG && SAY.test($("#hold-back").textContent), ($("#hold-back") || {}).outerHTML);
+    data.state.holding.items = data.state.holding.items.filter(x => x.id !== 9102); await w.eval("load()"); $("nav button[data-tab=actions]").click(); await sleep(80);
   }
   { // 'Delete all now' (owner ask 2026-11-24): the one button that deletes. It shows only while the bin holds files, asks twice, and says it cannot be undone
     if (data.state.holding && Array.isArray(data.state.holding.items) && !data.state.holding.items.length && EDGE !== "down") {   // most recorded worlds have an empty bin: put two files in, so both presses are always tested

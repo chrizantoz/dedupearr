@@ -2,6 +2,11 @@
 
 All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 
+## v0.5.0 — 2026-12-17
+- New (#24): when a fix removes a torrent, the held file keeps that torrent's magnet link, and the holding bin offers **Copy magnet link**. Dedupearr never adds a torrent to a client.
+- New (#14): on an Unraid share, a download and a library file on two different disks are explained as such instead of offering a relink that cannot work. The relink asks again right before it runs.
+- New (#12): a finished download that matches nothing by name or path is tied to its library file through Sonarr's or Radarr's import history (same download id). The row says so, and it changes nothing about what may be removed.
+
 ## v0.4.0 — 2026-12-17
 - Fix (#22): after a restart, the Setup tab said a download client found through an arr (for example rTorrent) was not connected, although the rest of the page used it. Setup now reads the clients the app remembers.
 - New (#29): About lists hidden folders (a name starting with a dot) that the scan counted as library, with files and size, and a Skip button for each. Such a folder is usually another app's bin or cache. Nothing shows when there are none.

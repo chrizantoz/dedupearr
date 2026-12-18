@@ -565,7 +565,7 @@ def read_arr_imports():
                 recs = r.get("records") or []
                 for rec in recs:
                     d = rec.get("data") or {}; dropped = map_client_path(d.get("droppedPath") or "")
-                    if dropped and dropped not in out: out[dropped] = {"app": app, "imported": d.get("importedPath") or "", "when": str(rec.get("date", ""))[:10], "title": rec.get("sourceTitle", "")}
+                    if dropped and dropped not in out: out[dropped] = {"app": app, "imported": d.get("importedPath") or "", "when": str(rec.get("date", ""))[:10], "title": rec.get("sourceTitle", ""), "did": str(rec.get("downloadId") or "")}
                     if isinstance(d.get("droppedPath"), str) and isinstance(d.get("importedPath"), str):   # P4.1: the first folder of each side, as the arr sees them
                         k = (_top(d["droppedPath"]), _top(d["importedPath"])); tops[k] = tops.get(k, 0) + 1
                 n += len(recs)
@@ -888,10 +888,11 @@ def db():
     hcols = {r[1] for r in c.execute("PRAGMA table_info(held)")}
     if "link_ino" not in hcols: c.execute("ALTER TABLE held ADD COLUMN link_ino INTEGER")   # P3.3: the hardlink a relink left at the old place
     if "torrent" not in hcols: c.execute("ALTER TABLE held ADD COLUMN torrent TEXT")   # D5: the torrent removed with the file, and the one client it was removed from
+    if "magnet" not in hcols: c.execute("ALTER TABLE held ADD COLUMN magnet TEXT")   # #24: the magnet link of the torrent the file came from, offered by Put back (never added to a client by Dedupearr)
     if "state" not in hcols: c.execute("ALTER TABLE held ADD COLUMN state TEXT")   # #47: 'moving' while a move is under way (written before the file moves), 'lost' when a cut-short move found the file at neither place; NULL = done
     cols = {r[1] for r in c.execute("PRAGMA table_info(verdict)")}
     for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT"), ("split", "TEXT"),
-                     ("skipped", "TEXT"), ("skip_dir", "TEXT")):   # holders: #44, unknown: #43, split: #49, skipped and skip_dir: #38
+                     ("skipped", "TEXT"), ("skip_dir", "TEXT"), ("apart", "TEXT")):   # holders: #44, unknown: #43, split: #49, skipped and skip_dir: #38
         if col not in cols: c.execute(f"ALTER TABLE verdict ADD COLUMN {col} {typ}")
     return c
 
@@ -1111,6 +1112,25 @@ def judge(c, now, ctx=None):
             lib_by_size.setdefault(r["size"], []).append(r)
             k = title_key(r["path"])
             if k: lib_by_title.setdefault(k.rsplit(" ", 1)[0], []).append((k, r))
+    # P1.12: a download whose path and name match nothing can still be tied to its library file by what the arr wrote down when it imported it:
+    # the download id (the torrent's hash). Only when the arr leaves no doubt which file: the same file name as the one it imported, or a torrent
+    # of one file with one import. The match explains the row; whether the file can go is still the clients' answer, as for a name match.
+    by_did = {}; via = {}; dl_paths = {r["path"] for r in rows if r["kind"] == "download"}; held_n = {}
+    for dp, a in imports.items():
+        if a.get("did") and a.get("imported") and dp not in dl_paths: by_did.setdefault(a["did"].lower(), []).append((dp, a))   # an import whose own download path is on this scan belongs to that row
+    def arr_match(path, hs):
+        recs = [(h, dp, a) for h in hs for dp, a in by_did.get(str(h.get("id") or "").lower(), [])]
+        if not recs: return None
+        pick = [x for x in recs if os.path.basename(x[1]) == os.path.basename(path)]; named = bool(pick)
+        if not pick:
+            if not held_n:
+                for x in rows:
+                    for h in (client_holders(x["path"], clients) if x["kind"] == "download" else ()): held_n[_hid(h)] = held_n.get(_hid(h), 0) + 1
+            pick = [x for x in recs if held_n.get(_hid(x[0])) == 1]
+        if len({a["imported"] for _, _, a in pick}) != 1: return None   # two candidates, or none that is surely this file: no guess
+        a = pick[0][2]
+        if not (skipped_folder(a["imported"]) or os.path.exists(a["imported"])): return None   # the arr's record points at a file that is gone: it ties this download to nothing
+        return {**a, "via": "the same download id" + (" and file name" if named else "")}
     # 1. groups of names that share one inode
     for (dev, ino), members in groups.items():
         kinds = {m["kind"] for m in members}
@@ -1158,6 +1178,7 @@ def judge(c, now, ctx=None):
         hs = client_holders(r["path"], clients); ci = holding_longest(hs); ai = imports.get(r["path"])   # #44: every torrent on the file; the row names the one that keeps it longest
         unk = unknown_for(r["path"], ctx)   # #43: why nobody can say whether it is free, or [] when every client answered
         if any(m["path"] in atrash for m in groups.get((r["dev"], r["ino"]), [])): ev += "; the library copy it was linked to now sits in Auditarr's trash"
+        if not ai and code in ("DOWNLOAD_UNMATCHED", "LOOKALIKE") and hs and all(h.get("finished") for h in hs) and (ai := arr_match(r["path"], hs)): via[r["path"]] = ai
         if code in ("DOWNLOAD_UNMATCHED", "DOWNLOAD_OTHER_RELEASE", "LOOKALIKE"):   # a lookalike is only a size coincidence: the client and the arr say what the file really is
             if ai and ai.get("imported") and (sf := skipped_folder(ai["imported"])):   # #38: imported into a skipped folder: that file is never looked at, so nothing is claimed about it
                 code, twin = "SKIPPED_LINK", ai["imported"]; tied[r["path"]] = {"how": "import"}
@@ -1179,6 +1200,7 @@ def judge(c, now, ctx=None):
             elif ci and code in ("DOWNLOAD_UNMATCHED", "LOOKALIKE") and any(a["url"] for a in ARRS.values()): code = "SEEDING_ONLY"; ev += "; no arr ever imported it"
             if code == "DOWNLOAD_UNMATCHED" and not (is_usenet(ci) and ci.get("finished")) and (xk := extra_kind(r["path"])):   # P1.12: not library material; a finished usenet job stays a decision (it holds space for nothing)
                 code = "EXTRA"; ev += f"; the name says it is {xk}, not something an arr imports"
+        if ai and ai.get("via"): ev += f"; matched through {ai['app'].capitalize()}'s import history ({ai['via']}), not by name or path"
         if hs: ev += "; " + " | ".join(client_text(h) for h in sorted(hs, key=lambda h: h is not ci)[:6]) + (f" (and {len(hs) - 6} more)" if len(hs) > 6 else "")
         elif not unk: ev += "; " + client_text(None)
         if unk: ev += f"; not known whether {'another' if hs else 'a'} download client holds it: " + "; ".join(w for w, _ in unk)
@@ -1213,19 +1235,21 @@ def judge(c, now, ctx=None):
         else: verdicts[r["path"]] = ("OTHER", "other", r["size"], 0, None, "folder name gives no hint whether this is library, downloads or a recycle bin; add it to LIBRARY_DIRS, DOWNLOAD_DIRS or RECYCLE_DIRS")
     skipdir = skip_offer(verdicts, px)   # #38: the folder a "Skip this folder" button on the row would skip
     # write back, keeping first_seen
-    seen = set(verdicts); merged = {r["path"]: dict(r) for r in c.execute("SELECT * FROM merged")}
+    seen = set(verdicts); merged = {r["path"]: dict(r) for r in c.execute("SELECT * FROM merged")}; mounts = _mounts()
     for path, (code, kind, size, wasted, twin, ev) in verdicts.items():
-        ci, rem, hs, unk = extra.get(path, (None, True, [], [])); cat = category_of(path, ctx, twin if code in TWIN_IS_EVIDENCE else None, ci, imports.get(path))
+        ci, rem, hs, unk = extra.get(path, (None, True, [], [])); cat = category_of(path, ctx, twin if code in TWIN_IS_EVIDENCE else None, ci, imports.get(path) or via.get(path))
         sp = merged.get(path) if code == "DUPLICATE_COPY" else None; sp = sp if sp and sp["twin"] == twin else None   # #49: a pair Dedupearr merged that is two files again
         if sp: ev += f"; Dedupearr merged this pair on {datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d} (one file, inode {sp['ino']}), and it is two files again"
         if path in tied and code in FIXABLE: ev += f"; {SKIP_TIED_EV[tied[path]['how']]}"
-        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr,holders,unknown,split,skipped,skip_dir) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+        ap = apart_of(path, twin, mounts) if code == "DUPLICATE_COPY" else None   # P4.2: one title, two disks of an Unraid user share
+        if ap: ev += f"; on the Unraid user share this download is on {ap['here']} and the library file on {ap['twin']}"
+        c.execute("""INSERT INTO verdict(path,code,title,kind,size,wasted,twin,evidence,first_seen,last_seen,client,removable,category,queue,auditarr,holders,unknown,split,skipped,skip_dir,apart) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
                      ON CONFLICT(path) DO UPDATE SET code=excluded.code,title=excluded.title,kind=excluded.kind,size=excluded.size,wasted=excluded.wasted,
                      twin=excluded.twin,evidence=excluded.evidence,last_seen=excluded.last_seen,client=excluded.client,removable=excluded.removable,category=excluded.category,queue=excluded.queue,auditarr=excluded.auditarr,
-                     holders=excluded.holders,unknown=excluded.unknown,split=excluded.split,skipped=excluded.skipped,skip_dir=excluded.skip_dir""",
+                     holders=excluded.holders,unknown=excluded.unknown,split=excluded.split,skipped=excluded.skipped,skip_dir=excluded.skip_dir,apart=excluded.apart""",
                   (path, code, friendly_title(path), kind, size, wasted, twin, ev, now, now, json.dumps(ci) if ci else None, 1 if rem else 0, cat, json.dumps(extra_q[path]) if path in extra_q else None, json.dumps(extra_a[path]) if path in extra_a else None,
                    json.dumps(hs) if len(hs) > 1 else None, json.dumps({"why": "; ".join(w for w, _ in unk), "short": unk[0][1] + (" and more" if len(unk) > 1 else "")}) if unk else None,
-                   json.dumps({"at": sp["at"], "ino": sp["ino"]}) if sp else None, json.dumps(tied[path]) if path in tied else None, skipdir.get(path)))
+                   json.dumps({"at": sp["at"], "ino": sp["ino"]}) if sp else None, json.dumps(tied[path]) if path in tied else None, skipdir.get(path), json.dumps(ap) if ap else None))
     for r in c.execute("SELECT path FROM verdict").fetchall():
         if r["path"] not in seen: c.execute("DELETE FROM verdict WHERE path=?", (r["path"],))
     c.commit()
@@ -1284,6 +1308,22 @@ def _holders_sentence(hs, unk=None):
     more = f"{others} other torrent{'s' if others != 1 else ''} share{'' if others != 1 else 's'} this file (cross-seeding)"
     if all(seeding_done(h) for h in hs): return seed_sentence(ci, can_go=False) + f" {more} and {'are' if others != 1 else 'is'} past your rule too, so it can go now."
     return seed_sentence(ci) + f" {more}; it can go only once every one of them is past your rule."
+def _location(path):
+    """P4.2: the pool or disk of an Unraid user share that holds this file, as the share itself answers it (read-only), or None."""
+    try: loc = os.getxattr(path, "system.LOCATION").decode("utf-8", "replace").strip("\x00 \n")
+    except (OSError, AttributeError): return None
+    return loc if re.fullmatch(r"[A-Za-z0-9_.-]{1,40}", loc) else None
+def pool_of(path, mounts=None):
+    """P4.2: 'cache', 'disk3', ... for a file on an Unraid user share (filesystem shfs); None everywhere else and whenever it is not known."""
+    m = _mount_of(path, _mounts() if mounts is None else mounts)
+    return _location(path) if m and m["fs"].split(".")[-1] == "shfs" else None
+def apart_of(path, twin, mounts=None):
+    """P4.2: {"here", "twin"} when both files are known to sit on two different disks of one Unraid user share, where no hardlink can join them; else None."""
+    a = pool_of(path, mounts) if twin else None; b = pool_of(twin, mounts) if a else None
+    return {"here": a, "twin": b} if a and b and a != b else None
+def apart_sentence(ap):
+    return (f"On your Unraid share the library file is on {ap.get('twin') or 'one disk'} and this download on {ap.get('here') or 'another'}, and one file cannot have a name on two disks, so no fix is offered. "
+            "When both are on the same disk (usually after the mover has run), the next scan offers to make them one file.")
 def split_sentence(sp):
     """#49: a pair Dedupearr merged into one file that is two files again (a disk balancer, or a mover that copies instead of moving)."""
     when = f"{datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d}" if isinstance(sp, dict) and isinstance(sp.get("at"), (int, float)) else "an earlier day"
@@ -1322,6 +1362,7 @@ def _sentence(v):
         return ("In a folder Plex looks in, but Plex does not show this file. " + (f"The name says it is {xk}, which Plex does not list on its own, so that is expected. " if xk else "Usually Plex cannot match the name, or has not scanned since the file arrived. ")
                 + "Rename it the way Plex expects, or run a library scan in Plex; once Plex lists it, this note goes away. No space is wasted.")
     if code == "LIBRARY_TWIN": return f"Two names inside the library share one file ({t} is the other). No space wasted."
+    if code == "DUPLICATE_COPY" and isinstance(ap := _j(v, "apart"), dict): return f"Stored twice: the library file {t} and this download are two separate files with identical content, {size} each. {apart_sentence(ap)}{tail}"
     if code == "DUPLICATE_COPY": return f"Stored twice: the library file {t} and this download are two separate files with identical content. Making them one file again would free {size}." + ((" " + split_sentence(sp)) if (sp := _j(v, "split")) else "") + tail
     if code == "DUPLICATE_HEADER": return f"Stored twice: the library file {t} and this download are the same video, except the first part of the file differs. That usually means a tag or title was edited on one copy (Auditarr does this when it fixes audio languages). Relinking would not be safe, because the torrent would put the old header back; once seeding is done the download can go. {size} to get back.{tail}"
     if code == "LOOKALIKE": return f"Same size as {t} but different content, so not a duplicate. Worth a look if you expected one copy."
@@ -1351,6 +1392,7 @@ def plan_fix(v):
     if (no := skip_refusal(v["path"], v.get("twin") if kind == "relink" else None)): return None, [no], 0   # #38: a skipped folder is never the source or the target of a fix
     if kind == "remove" and (_j(v, "skipped") or {}).get("how") == "torrent": return None, [SAY_SKIP_TORRENT_ROW], 0
     if (unk := _j(v, "unknown")) and v.get("kind", "download") == "download": return None, [unknown_sentence(unk, bool(hs))], 0   # #43: not known is not free; no fix, not even a plan
+    if kind == "relink" and isinstance(ap := _j(v, "apart"), dict): return None, [apart_sentence(ap)], 0   # P4.2: never a fix across two disks
     if kind == "relink" and ci and not ci.get("finished"): return None, ["The client is still downloading this file, so it is left alone."], 0   # a relink keeps the client seeding, so it does not wait for the seeding rule
     if not v.get("removable", True) and kind == "remove": return None, [holders_sentence(hs)], 0
     if kind == "remove" and len({_hid(h) for h in hs}) > 1: return None, [shared_sentence(hs)], 0   # #44: removing one torrent would leave the other without its file
@@ -1371,7 +1413,7 @@ def record_action(c, mode, kind, path, detail, result, undo=None):
 # Delete all now requests hand each of them only a path that was first looked up in the scan's record (a file or verdict row, or the holding bin's
 # own held row) and taken from that row; tests/disk_paths.py walks every caller from those requests and fails otherwise, or when one is missing here
 DISK_HELPERS = ("os.stat", "os.lstat", "os.open", "open", "os.rename", "os.link", "os.remove", "os.rmdir", "os.mkdir", "os.makedirs", "os.listdir",
-                "os.path.exists", "os.path.lexists", "os.path.getsize", "os.path.isdir", "os.path.realpath",
+                "os.path.exists", "os.path.lexists", "os.path.getsize", "os.path.isdir", "os.path.realpath", "os.getxattr",
                 "lock_take", "lock_drop", "lock_holder", "_lock_marker", "_lock_read", "same_bytes", "tidy_holding")
 # ------------------------------------------------------------------- the lock shared with Auditarr (P3.5): one marker per file, in a folder both apps can see
 LOCK_DIR = _env("LOCK_DIR") or (SCAN_ROOTS[0].rstrip("/") + "/.fix-locks"); LOCK_STALE_H = float(_env("LOCK_STALE_H", "6") or 6); LOCK_APP = "Dedupearr"
@@ -1578,7 +1620,7 @@ def _restore_held(c, hid):
     except OSError as e: return (409, {"error": READ_ONLY_NOTE}) if e.errno in (30, 13, 1) else (500, {"error": f"putting it back failed, nothing was changed: {e.strerror or e}"})
     c.execute("UPDATE held SET restored=? WHERE id=?", (time.time(), hid)); c.execute("DELETE FROM merged WHERE held_id=?", (hid,)); c.commit(); tidy_holding(os.path.dirname(r["held"]))   # #49: undone on purpose is not 'came apart'
     record_action(c, "on", "undo", r["orig"], f"put back from the holding bin (held {datetime.datetime.fromtimestamp(r['at']):%Y-%m-%d %H:%M})", "back in its old place; the next scan judges it again")
-    return 200, {"ok": True, "note": "Put back in its old place. The next scan judges it again."}
+    return 200, {"ok": True, "note": "Put back in its old place. The next scan judges it again.", **({"magnet": r["magnet"]} if r["magnet"] else {})}   # #24: the page still offers the link once the row has left the bin
 def tidy_holding(d):
     """Remove empty folders the holding bin made, never the bin itself."""
     top = os.path.normpath(HOLDING_DIR)
@@ -1616,13 +1658,36 @@ def holding(c, now=None):
     for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL ORDER BY at DESC").fetchall():
         left = max(0.0, HOLD_DAYS - (now - r["at"]) / 86400)
         out.append({"id": r["id"], "orig": r["orig"], "title": friendly_title(r["orig"]), "size": r["size"], "size_h": human(r["size"]), "kind": r["kind"], "why": r["why"],
-                    "when": datetime.datetime.fromtimestamp(r["at"]).isoformat(timespec="minutes"), "days_left": round(left, 1), "note": r["note"] or "", "torrent": _j(dict(r), "torrent")})
+                    "when": datetime.datetime.fromtimestamp(r["at"]).isoformat(timespec="minutes"), "days_left": round(left, 1), "note": r["note"] or "", "torrent": _j(dict(r), "torrent"), "magnet": r["magnet"] or ""})
     return {"items": out, "bytes": sum(i["size"] for i in out), "bytes_h": human(sum(i["size"] for i in out)), "days": HOLD_DAYS, "dir": HOLDING_DIR}
 
 REMOVE_READERS = {"Deluge": lambda: read_deluge(), "qBittorrent": lambda: read_qbit()}   # the kinds of client Dedupearr can tell to forget a torrent
 def torrent_ref(t):
     """D5: which torrent in which client, kept with a file in the holding bin: the client's name, kind and identity, the torrent's id and name."""
     return json.dumps({k: t.get(k) for k in ("client", "kind", "cid", "id", "name")})
+def magnet_link(t, given=None, trackers=()):
+    """#24: the magnet link of a torrent that leaves with a held file. The client's own link when it gives one for this info-hash; otherwise one
+    built from the info-hash and the name, with trackers only when the client reported them. None when the torrent has no info-hash to go by."""
+    h = str((t or {}).get("id") or "").strip()
+    if re.fullmatch(r"[0-9a-fA-F]{40}", h): xt = "urn:btih:" + h.lower()
+    elif re.fullmatch(r"[0-9a-fA-F]{64}", h): xt = "urn:btmh:1220" + h.lower()   # a v2-only torrent: its SHA-256 as a multihash
+    elif re.fullmatch(r"[A-Za-z2-7]{32}", h): xt = "urn:btih:" + h.upper()
+    else: return None
+    if isinstance(given, str) and given.startswith("magnet:?") and h.lower() in given.lower() and len(given) <= 8000: return given
+    return "magnet:?xt=" + xt + ("&dn=" + urllib.parse.quote(str(t["name"]), safe="") if t.get("name") else "") + "".join("&tr=" + urllib.parse.quote(u, safe="") for u in trackers if isinstance(u, str) and u)
+def torrent_magnet(t, cfg=None):
+    """#24: read only, right before a torrent is removed: ask its client for the torrent's magnet link (qBittorrent) or trackers (Deluge). Nothing
+    is ever added to a client. A client that does not answer still leaves a link built from the info-hash and the name."""
+    given, trackers = None, []
+    try:
+        if ckind(t) == "qBittorrent":
+            base, cj = qbit_session(cfg); h = str(t.get("id") or "").lower()
+            given = next((x.get("magnet_uri") for x in http_json(base + "/torrents/info?hashes=" + urllib.parse.quote(h), cj=cj) or [] if isinstance(x, dict) and str(x.get("hash") or "").lower() == h), None)
+        elif ckind(t) == "Deluge":
+            st = deluge_session(cfg)("core.get_torrent_status", [t["id"], ["trackers"]]) or {}
+            trackers = [x.get("url") for x in st.get("trackers") or [] if isinstance(x, dict)]
+    except Exception as e: log(f"magnet link: {t.get('client')} did not give one ({e}); it is built from the info-hash")
+    return magnet_link(t, given, trackers)
 def client_remove(ci, cfg=None):
     """Tell the client to forget one torrent and keep its files (the file itself is already in the holding bin). cfg: the address that was just asked."""
     if ckind(ci) == "Deluge":
@@ -1738,6 +1803,7 @@ def remove_fix(c, v, steps, now=None, fresh=None):
             if os.path.exists(q) and os.path.getsize(q) >= MIN_SIZE_MB * 1024 * 1024: others.append(q)
         torrent = cur
         if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)
+    mag = torrent_magnet(torrent, cfg) if torrent else magnet_link(ci) if ci and not is_usenet(ci) else None   # #24: asked while the torrent is still there; one already gone: the scan's record of it
     code, obj = hold_file(c, path, "remove", why, now)
     if code != 200: return code, obj
     if torrent:
@@ -1746,9 +1812,10 @@ def remove_fix(c, v, steps, now=None, fresh=None):
             back, _ = restore_held(c, obj["held_id"])
             record_action(c, "on", "remove", path, why, f"{torrent['client']} would not remove the torrent ({e}); the file was put back" if back == 200 else f"{torrent['client']} would not remove the torrent ({e}); the file waits in the holding bin, Put back returns it")
             return 502, {"error": f"{torrent['client']} would not remove the torrent ({e}). " + ("The file is back in its place; nothing was changed." if back == 200 else "The file waits in the holding bin; Put back (Actions tab) returns it.")}
-        c.execute("UPDATE held SET note=?, torrent=? WHERE id=?", (f"its torrent '{torrent['name']}' was removed from {torrent['client']}; Put back returns the file, not the torrent", torrent_ref(torrent), obj["held_id"])); c.commit()
+        c.execute("UPDATE held SET note=?, torrent=?, magnet=? WHERE id=?", (f"its torrent '{torrent['name']}' was removed from {torrent['client']}; Put back returns the file, not the torrent", torrent_ref(torrent), mag, obj["held_id"])); c.commit()
         record_action(c, "on", "remove", path, f"removed the torrent '{torrent['name']}' from {torrent['client']} (files kept)", "done; the file waits in the holding bin")
         obj["note"] = f"Removed the torrent from {torrent['client']} and moved the file to the holding bin. {obj['frees_h']} comes back after {HOLD_DAYS} days; Put back (Actions tab) returns the file until then, not the torrent."
+    elif mag: c.execute("UPDATE held SET magnet=? WHERE id=?", (mag, obj["held_id"])); c.commit()
     return 200, obj
 # ---------------------------------------------------------------------------------------------------------------- relink (P3.3)
 FIXING = {"path": None, "since": 0, "done": 0, "total": 0, "last": None}   # one long fix at a time; the page shows its progress and its result
@@ -1788,6 +1855,7 @@ def _relink_fix(c, v, steps, now=None, tick=None, fresh=None):
         if (a.st_dev, a.st_ino, a.st_size) != tuple(rows[path][k] for k in ("dev", "ino", "size")) or (b.st_dev, b.st_ino, b.st_size) != tuple(rows[twin][k] for k in ("dev", "ino", "size")): return None, "one of the two files changed since the last scan, so nothing was changed; scan again and look at the row once more"
         if a.st_dev != b.st_dev: return None, "the two files are on different disks, and one file cannot have a name on two disks; nothing was changed"
         if a.st_ino == b.st_ino: return None, "the two names are already one file; the next scan shows it"
+        if (ap := apart_of(path, twin)): return None, f"the two files are on different disks of the Unraid share ({ap['here']} and {ap['twin']}), and one file cannot have a name on two disks; nothing was changed"   # P4.2: asked now, not from the scan
         return (a, b), ""
     st, err = look()
     if not st: return 409, {"error": err}
@@ -1834,14 +1902,14 @@ def remove_pack(c, v, torrent, paths, why, now=None, cfg=None):
         ok = all(restore_held(c, h)[0] == 200 for h in reversed(held))
         record_action(c, "on", "remove", v["path"], why, msg + ("; every file was put back" if ok else "; some files wait in the holding bin, Put back returns them"))
         return code, {"error": msg[0].upper() + msg[1:] + ". " + ("Every file is back in its place; nothing was changed." if ok else "Some files wait in the holding bin; Put back (Actions tab) returns them.")}
-    freed = 0
+    freed = 0; mag = torrent_magnet(torrent, cfg)   # #24: asked before anything moves, while the torrent is still in its client
     for p in hold:
         code, obj = hold_file(c, p, "remove", f"{rows[p]['code']}: part of the torrent '{torrent['name']}', removed as a whole", now)
         if code != 200: return back(f"one file of the torrent could not be moved ({obj.get('error', '')})", code)
         held.append(obj["held_id"]); freed += obj["frees"]
     try: client_remove(torrent, cfg)
     except Exception as e: return back(f"{torrent['client']} would not remove the torrent ({e})", 502)
-    c.execute(f"UPDATE held SET note=?, torrent=? WHERE id IN ({','.join('?' * len(held))})", [f"its torrent '{torrent['name']}' was removed from {torrent['client']}; Put back returns the file, not the torrent", torrent_ref(torrent)] + held); c.commit()
+    c.execute(f"UPDATE held SET note=?, torrent=?, magnet=? WHERE id IN ({','.join('?' * len(held))})", [f"its torrent '{torrent['name']}' was removed from {torrent['client']}; Put back returns the file, not the torrent", torrent_ref(torrent), mag] + held); c.commit()
     record_action(c, "on", "remove", v["path"], f"removed the torrent '{torrent['name']}' from {torrent['client']} (files kept)", f"done; {len(held)} files wait in the holding bin" + (f", {stay} linked to the library stayed" if stay else ""))
     return 200, {"ok": True, "dry_run": False, "held_ids": held, "files": len(held), "frees": freed, "frees_h": human(freed),
                  "note": f"Removed the torrent from {torrent['client']} and moved its {len(held)} files to the holding bin" + (f"; {stay} that {'are' if stay != 1 else 'is'} linked to the library stayed" if stay else "") + f". {human(freed)} comes back after {HOLD_DAYS} days; Put back (Actions tab) returns each file until then, not the torrent."}
@@ -1935,6 +2003,8 @@ def state(c):
         v["fix_kind"] = FIXABLE.get(v["code"]) if v["fixable"] else ""
         v["bulk"] = bool(v["fixable"] and in_bulk(v["fix_kind"], ci, unk)) and not v["split"]   # may go with 'Move all shown'
         v["wait"] = seed_wait(v.get("client") if isinstance(v.get("client"), dict) else None) if v["needs_you"] and not v["fixable"] and v["code"] in FIXABLE else ""   # why there is no button yet
+        ap = _j(v, "apart") if v["code"] == "DUPLICATE_COPY" else None; v["apart"] = ap if isinstance(ap, dict) else None   # P4.2: one title on two disks of an Unraid user share
+        if v["apart"]: v["fixable"] = v["removable"] = v["bulk"] = False; v["fix_kind"] = ""; v["wait"] = "On two disks" if v["needs_you"] else ""
         if unk and v["needs_you"] and v["code"] in FIXABLE: v["wait"] = f"Not known yet · {str(unk.get('short') or 'a client was not heard from')[:80]}"
         if v["fix_kind"] == "remove" and no_remove_call(ci): v["fixable"] = False; v["fix_kind"] = ""; v["bulk"] = False; v["wait"] = f"Remove it in {ci['client']} first (keep its files)"
         tie = _j(v, "skipped"); v["skipped"] = tie if isinstance(tie, dict) else None; v["skip_dir"] = v.get("skip_dir") or ""   # #38

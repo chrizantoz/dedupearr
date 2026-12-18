@@ -206,7 +206,7 @@ for p in todo:
     rec = recorded(); SEEN.clear(); spying(True)
     try: codes.append(d.ui_fix(c, p)[0])
     finally: spying(False)
-    odd += [x for x in SEEN if not fair(x[1], rec)]
+    odd += [x for x in SEEN if x != ("open", "/proc/self/mountinfo") and not fair(x[1], rec)]
 hid = c.execute("SELECT id FROM held WHERE orig=? AND restored IS NULL", (P["look_dl"],)).fetchone()
 for call in ((lambda: d.restore_held(c, hid["id"])) if hid else None, lambda: d.ui_purge(c, True)):
     if not call: continue

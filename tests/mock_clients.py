@@ -168,7 +168,7 @@ def start(world, port=0, host="127.0.0.1", mangle_seed=None):
             if self._down(): return
             u = urllib.parse.urlparse(self.path); q = urllib.parse.parse_qs(u.query)
             if u.path.startswith("/qbit/api/v2/torrents/info"): return self._send([{"hash": t["id"], "name": t["name"], "save_path": t["save_path"], "state": t["state"], "ratio": t["ratio"], "seeding_time": t["seeding_time"], "category": t.get("label", ""), "progress": 1.0 if t.get("finished", True) else 0.5,
-                                                                                    "added_on": int(t.get("added") or time.time() - t["seeding_time"] - 3600), "completion_on": int(t.get("completed") or time.time() - t["seeding_time"]) if t.get("finished", True) else -1} for t in world.get("qbit", [])])
+                                                                                    "added_on": int(t.get("added") or time.time() - t["seeding_time"] - 3600), "completion_on": int(t.get("completed") or time.time() - t["seeding_time"]) if t.get("finished", True) else -1, **({"magnet_uri": t["magnet"]} if t.get("magnet") else {})} for t in world.get("qbit", [])])
             if u.path.startswith("/qbit/api/v2/torrents/files"):
                 t = next((t for t in world.get("qbit", []) if t["id"] == q.get("hash", [""])[0]), None); return self._send([{"name": f, "size": 1, "progress": 1} for f in (t["files"] if t else [])])
             for app in ("sonarr", "radarr", "whisparr", "sportarr", "lidarr"):
@@ -222,6 +222,7 @@ def start(world, port=0, host="127.0.0.1", mangle_seed=None):
                     res = {t["id"]: {"name": t["name"], "save_path": t["save_path"], "state": t["state"], "ratio": t["ratio"], "seeding_time": t["seeding_time"], "time_added": int(t.get("added") or time.time() - t["seeding_time"] - 3600),
                                      "completed_time": int(t.get("completed") or time.time() - t["seeding_time"]) if t.get("finished", True) else 0, "label": t.get("label", ""), "total_size": 1,
                                      "is_finished": t.get("finished", True), "private": t.get("private", False), "progress": 100.0 if t.get("finished", True) else 50.0, "files": [{"index": i, "path": f, "size": 1, "offset": 0} for i, f in enumerate(t["files"])]} for t in world.get("deluge", [])}
+                elif m == "core.get_torrent_status": res = next(({"trackers": [{"url": u, "tier": 0} for u in t.get("trackers", [])]} for t in world.get("deluge", []) if t["id"] == p[0]), {})   # #24: read only, for the magnet link
                 elif m == "core.remove_torrent" and world.get("_remove_fails"): return self._send({"result": None, "error": {"message": "Torrent is busy", "code": 4}, "id": r.get("id")})
                 elif m == "core.remove_torrent": world.setdefault("_removed", []).append((p[0], p[1])); world["deluge"] = [t for t in world["deluge"] if t["id"] != p[0]]; res = True
                 else: return self._send({"result": None, "error": {"message": f"unknown method {m}", "code": 2}, "id": r.get("id")})
