@@ -11,7 +11,7 @@ All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 - Fix (#82, refs #14): a pair on two array disks no longer says "after the mover has run"; the mover never brings two array disks together. The row now says the pair stays apart until one file is moved to the other's disk.
 - Tests (#82, #83): new `tests/safety.py`; the mutation check sends each family of mutants to its own test file again (three lines left by an earlier merge overwrote each other).
 
-## v0.6.0 — unreleased
+## v0.6.0 — 2026-12-20
 - Fix (#80): the staged update (`docs/dedupearr-deploy.sh`) compared the new version with production's last scan, which can be most of a day old; what changed in the library since then looked like a fault and held a good release back. When production's last scan is older than `PROD_SCAN_MAX_AGE` (2 hours; `0` = never), production now scans first, and the log says so. A scan already running is waited for. Like the nightly scan, that scan also empties held files whose holding time is over.
 
 ## v0.5.0 — 2026-12-18
