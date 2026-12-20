@@ -15,6 +15,12 @@ P["show_complete"] = fake_disk.blob(f"{DATA}/media/tv/Complete/Season 01/Complet
 P["arr_only"] = fake_disk.blob(f"{DATA}/shelf/Downloads/Season 01/Downloads.S01E01.1080p.WEB.mkv", 3, "arr-only", mtime=old)   # only Sonarr says this is library
 P["plex_only"] = fake_disk.blob(f"{DATA}/cabinet/Recycle/Recycle.2019.1080p.WEB.mkv", 3, "plex-only", mtime=old)   # only Plex says this is library
 P["name_only"] = fake_disk.blob(f"{DATA}/media/shows/Seeding/Season 01/Seeding.S01E01.1080p.WEB.mkv", 5, "name-only", mtime=old)   # only the folder names say so
+# files for the checks on links, on two presses at once and on a library file that changed; made-up titles, nothing a client holds
+P["s_orphan"] = fake_disk.blob(f"{DATA}/torrents/misc-a/Lantern.Hollow.2021.1080p.WEB.mkv", 7, "lantern-hollow", mtime=old)
+for n in (1, 2, 3, 4): P[f"s_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/set-{n}/Paper.Harbour.S01E0{n}.720p.mkv", 2, f"paper-harbour-{n}", mtime=old)
+P["s_dup_lib"] = fake_disk.blob(f"{DATA}/media/movies/Copper Kettle (2020)/Copper.Kettle.2020.1080p.WEB.mkv", 8, "copper-kettle", mtime=old)
+P["s_dup_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-b/Copper.Kettle.2020.1080p.WEB.mkv", 8, "copper-kettle", mtime=old)
+OUT = os.path.join(TMP, "outside"); os.makedirs(OUT)   # a folder the scan never sees
 world["roots"]["sonarr"].append(f"{DATA}/shelf")
 world["series"] += [{"id": 801, "title": "Trash", "seriesType": "standard", "path": f"{DATA}/media/tv/Trash"}, {"id": 802, "title": "Complete", "seriesType": "standard", "path": f"{DATA}/media/tv/Complete"},
                     {"id": 803, "title": "Downloads", "seriesType": "standard", "path": f"{DATA}/shelf/Downloads"}]
@@ -28,6 +34,13 @@ results = []
 def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if cond else "FAIL ") + name + ("" if cond else f"  [{str(info)[:300]}]"))
 def items(c): return {i["path"]: i for i in d.state(c)["items"]}
 c = d.db()
+def rescan(): d.scan(now=time.time()); return items(c)
+def tree(root): return sorted(os.path.join(dp, n)[len(root):] for dp, dn, fn in os.walk(root) for n in dn + fn)
+def swap(folder, target):
+    """Put a link to `target` where `folder` is; the folder itself waits beside it. -> undo()"""
+    os.rename(folder, folder + ".real"); os.symlink(target, folder)
+    def undo(): os.remove(folder); os.rename(folder + ".real", folder)
+    return undo
 
 # ---------------------------------------------------------------- a library folder named like a hint word (QA round 4, HIGH-1)
 NAMED = ("show_trash", "show_complete", "arr_only", "plex_only", "name_only")
@@ -58,5 +71,42 @@ d.RECYCLE_DIRS[:], d.DOWNLOAD_DIRS[:], d.LIBRARY_DIRS[:] = keep
 known = dict(d.KNOWN_LIBRARY); d.KNOWN_LIBRARY.update(arr=[], plex=[])
 check("names: without an arr or Plex to say so, a top folder called Downloads or Recycle is still what its name says", cl(P["arr_only"]) == "download" and cl(P["plex_only"]) == "recycle")
 d.KNOWN_LIBRARY.update(known)
+
+# ---------------------------------------------------------------- a folder swapped for a link after the scan (QA round 4, HIGH-2)
+it = rescan(); p = P["s_orphan"]; par = os.path.dirname(p)
+check("links: the planted files are an orphan, old bin files and a pair stored twice", it[p]["code"] == "ORPHAN" and all(it[P[f"s_bin{n}"]]["code"] == "BIN_OLD" for n in (1, 2, 3, 4)) and it[P["s_dup_dl"]]["code"] == "DUPLICATE_COPY",
+      (it[p]["code"], it[P["s_bin1"]]["code"], it[P["s_dup_dl"]]["code"]))
+check("links: a plain path is its own name; one below a linked folder, outside the scanned folders, or a link itself is not", d.plain_way(p) and not d.plain_way(OUT + "/x.mkv") and not d.plain_way(DATA))
+os.makedirs(OUT + "/taken"); os.rename(p, OUT + "/taken/" + os.path.basename(p)); os.rmdir(par); os.symlink(OUT + "/taken", par)   # the same file, now outside, behind a link with the folder's name
+code, obj = d.ui_fix(c, p)
+check("links: a fix whose folder is now a link out of the scanned folders is refused in plain words", code == 409 and "link" in obj.get("error", "") and "nothing was moved" in obj["error"], (code, obj))
+check("links: the file behind the link was not taken and nothing went into the holding bin", os.path.exists(OUT + "/taken/" + os.path.basename(p)) and not os.path.lexists(d.hold_target(p, time.time())) and not d.holding(c)["items"], tree(OUT))
+os.remove(par); os.mkdir(par); os.rename(OUT + "/taken/" + os.path.basename(p), p)
+code, obj = d.ui_fix(c, p); hid = obj.get("held_id")
+check("links: with the real folder back the same fix goes through", code == 200 and hid and not os.path.exists(p), (code, obj))
+os.makedirs(OUT + "/elsewhere"); undo = swap(par, OUT + "/elsewhere"); code2, obj2 = d.restore_held(c, hid)
+check("links: Put back into a folder that is now a link is refused, and nothing lands outside", code2 == 409 and "link" in obj2.get("error", "") and os.listdir(OUT + "/elsewhere") == [] and os.path.exists(obj["dest"]), (code2, obj2, tree(OUT)))
+undo()
+day = os.path.join(d.HOLDING_DIR, time.strftime("%Y-%m-%d", time.localtime()))
+os.makedirs(OUT + "/bin-a"); os.rename(day, day + ".real"); os.symlink(day + ".real", day)   # the bin's day folder reached through a link (to the very same files)
+code2, obj2 = d.restore_held(c, hid); gone = d.purge_holding(c, now=time.time() + 400 * 86400)
+check("links: Put back out of a holding-bin folder that is now a link is refused", code2 == 409 and "link" in obj2.get("error", ""), (code2, obj2))
+check("links: and the purge deletes nothing through that link; the row says why", gone == (0, 0) and os.path.exists(os.path.join(day + ".real", os.path.normpath(p).lstrip("/"))) and "link" in d.holding(c)["items"][0]["note"], (gone, d.holding(c)["items"]))
+os.remove(day); os.rename(day + ".real", day)
+code2, obj2 = d.restore_held(c, hid)
+check("links: with the real folders back, Put back works", code2 == 200 and os.path.exists(p), (code2, obj2))
+shutil.rmtree(day, ignore_errors=True); os.makedirs(d.HOLDING_DIR, exist_ok=True); os.symlink(OUT + "/bin-a", day)   # the bin's day folder is a link out before anything is held
+before = tree(OUT); code, obj = d.ui_fix(c, P["s_bin1"])
+check("links: a fix is refused when the holding bin's folder is a link out, and not even a folder is made behind it", code == 409 and "link" in obj.get("error", "") and tree(OUT) == before and os.path.exists(P["s_bin1"]), (code, obj, tree(OUT)))
+os.remove(day)
+libdir = os.path.dirname(P["s_dup_lib"]); os.makedirs(OUT + "/lib"); shutil.copy2(P["s_dup_lib"], OUT + "/lib/"); undo = swap(libdir, OUT + "/lib")
+code, obj = d.ui_fix(c, P["s_dup_dl"])
+check("links: two copies are not made one file when the library file's folder is now a link", code == 409 and os.lstat(P["s_dup_dl"]).st_nlink == 1 and os.lstat(OUT + "/lib/" + os.path.basename(P["s_dup_lib"])).st_nlink == 1, (code, obj))
+undo()
+code, obj = d.ui_fix(c, P["s_bin2"]); row = dict(c.execute("SELECT * FROM held WHERE id=?", (obj["held_id"],)).fetchone()); c.execute("UPDATE held SET state='moving' WHERE id=?", (row["id"],)); c.commit()
+bdir = os.path.dirname(P["s_bin2"]); os.makedirs(OUT + "/cut"); undo = swap(bdir, OUT + "/cut"); res = d._settle(c, row, finish=False)
+check("links: a move cut short is not put back through a folder that is now a link", res == "lost" and os.path.exists(obj["dest"]) and os.listdir(OUT + "/cut") == [], (res, tree(OUT + "/cut")))
+undo(); res = d._settle(c, row, finish=False)
+check("links: and with the real folder back it is put back", res == "undone" and os.path.exists(P["s_bin2"]), res)
 
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

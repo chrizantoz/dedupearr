@@ -122,6 +122,12 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     # #38: folders the scan skips
     ("skip: a skipped folder is walked anyway", 'if n != hold and n not in skip: stack.append(e.path)', 'if n != hold: stack.append(e.path)'),
     ("skip: a download linked into a skipped folder looks free", 'if sdev and r["dev"] in sdev and r["nlink"] > len(groups[(r["dev"], r["ino"])]):', 'if False:'),
+    ("safety: links: a folder that became a link is followed like any folder", '    try: return os.path.realpath(path) == os.path.join(os.path.realpath(top), os.path.relpath(path, top))', '    try: return True'),
+    ("safety: links: Put back follows a link at the file's old folder", 'if not plain_way(r["orig"]): return 409, {"error": "a folder on the way to its old place', 'if False: return 409, {"error": "a folder on the way to its old place'),
+    ("safety: links: Put back takes the file out of a holding-bin folder that is a link", 'if not plain_way(r["held"], held_top(r["orig"], r["held"])): return 409,', 'if False: return 409,'),
+    ("safety: links: the purge deletes through a holding-bin folder that is a link", 'if not plain_way(r["held"], held_top(r["orig"], r["held"])): c.execute("UPDATE held SET note=?', 'if False: c.execute("UPDATE held SET note=?'),
+    ("safety: links: folders are made behind a link in the holding bin before it is noticed", 'if not plain_way(dest, HOLDING_DIR): return 409, {"error": "a folder inside the holding bin', 'if False: return 409, {"error": "a folder inside the holding bin'),
+    ("safety: links: a move cut short is put back through a folder that became a link", 'if not (plain_way(orig) and plain_way(dest, held_top(orig, dest))):   # one of', 'if False:   # one of'),
     ("skip: a download imported into a skipped folder looks like a leftover", 'if ai and ai.get("imported") and (sf := skipped_folder(ai["imported"])):', 'if False and (sf := ""):'),
     ("skip: a file in a skipped folder can be moved to the holding bin", '    if (no := skip_refusal(path, link_to)): return 409, {"error": no}   # #38', '    pass   # #38'),
     ("skip: a torrent that also holds a skipped folder is removed", '        if any(holds_skipped(p) for p in mine): return 409, {"error": SAY_SKIP_TORRENT}', '        pass'),

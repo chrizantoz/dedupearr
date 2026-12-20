@@ -1517,6 +1517,23 @@ def hold_target(path, now):
     return os.path.join(HOLDING_DIR, time.strftime("%Y-%m-%d", time.localtime(now)), os.path.normpath(path).lstrip(os.sep))
 def under_roots(path):
     n = os.path.normpath(path); return any(n.startswith(os.path.normpath(r) + os.sep) for r in SCAN_ROOTS) and not n.startswith(os.path.normpath(HOLDING_DIR) + os.sep)
+SAY_LINKED = "a folder on the way to that file is now a link to another place, so nothing was moved; scan again and look at the row once more"
+def plain_way(path, top=None):
+    """Is this name still what it says once every link is followed? True only when the path lies below `top` (default: the scanned folder that
+    holds it) and, resolved, is that same name below the resolved top: no folder on the way, and not the name itself, is a symbolic link, so
+    the disk call that follows touches nothing outside the scanned folders or the holding bin. Asked right before each move, link and delete,
+    as client_file() does for a torrent's other files; the scan never follows a link, but a folder can be swapped for one afterwards."""
+    if not isinstance(path, str) or not path: return False
+    if top is None: top = max((r for r in (x.rstrip("/") for x in SCAN_ROOTS) if r and path.startswith(r + "/")), key=len, default=None)
+    top = (top or "").rstrip("/")
+    if not top or not path.startswith(top + "/"): return False
+    try: return os.path.realpath(path) == os.path.join(os.path.realpath(top), os.path.relpath(path, top))
+    except (OSError, ValueError): return False
+def held_top(orig, held):
+    """The holding bin a held file went into, read off its own record (HOLDING_DIR may have been set to another folder since): held is
+    <bin>/<day>/<the file's full old path>."""
+    tail = os.sep + os.path.normpath(orig).lstrip(os.sep)
+    return os.path.dirname(held[:-len(tail)]) if held.endswith(tail) and os.path.dirname(held[:-len(tail)]) not in ("", os.sep) else os.path.normpath(HOLDING_DIR)
 def hold_file(c, path, kind, why, now=None, link_to=None):
     """Move one file into the holding bin after checking it is still the file the scan judged. Returns (code, obj). Nothing is ever deleted here.
     Refused while Auditarr is changing the same file. link_to (a relink): the library file takes the file's name in the same step."""
@@ -1537,6 +1554,7 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
     f = c.execute("SELECT path, dev, ino, size FROM file WHERE path=?", (path,)).fetchone()   # only a file the scan itself recorded, and from here on the recorded path (CodeQL #3-#8)
     if not f: return 409, {"error": "the last scan has no record of that file, so nothing was moved; scan again and look at the row once more"}
     path = f["path"]
+    if not plain_way(path) or (link_to and not plain_way(link_to)): return 409, {"error": SAY_LINKED}   # a folder swapped for a link since the scan: the file behind it is not the scan's
     try: st = os.lstat(path)
     except FileNotFoundError: return 409, {"error": "the file is no longer there; the next scan drops the row"}
     if not stat_regular(st): return 400, {"error": "that is not a plain file, so it is left alone"}
@@ -1544,11 +1562,13 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
     if SKIP_DIRS and st.st_nlink > c.execute("SELECT COUNT(*) FROM file WHERE dev=? AND ino=?", (st.st_dev, st.st_ino)).fetchone()[0] and st.st_dev in skip_devs():
         return 409, {"error": SAY_SKIP_HIDDEN}   # #38: a name the scan cannot see, perhaps in a skipped folder: what is true now, not last night
     dest = hold_target(path, now)
+    if not plain_way(dest, HOLDING_DIR): return 409, {"error": "a folder inside the holding bin is a link to another place, so nothing was moved; remove that link and try again"}   # before any folder is made there
     if os.path.lexists(dest): return 409, {"error": "the holding bin already holds a file at that place; nothing was moved"}
     try:
         lt = os.lstat(link_to) if link_to else None
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if os.stat(os.path.dirname(dest)).st_dev != st.st_dev: return 409, {"error": "the holding bin is on another disk than the file, so moving would mean copying; nothing was moved. Set HOLDING_DIR inside the same share."}
+        if not (plain_way(path) and plain_way(dest, HOLDING_DIR) and (not link_to or plain_way(link_to))): return 409, {"error": SAY_LINKED}   # once more, right before the move
     except OSError as e:
         if e.errno in (30, 13, 1): return 409, {"error": READ_ONLY_NOTE}   # EROFS, EACCES, EPERM
         return 500, {"error": f"the move failed, nothing was changed: {e.strerror or e}"}
@@ -1592,6 +1612,8 @@ def _settle(c, r, finish=True):
         except OSError: return None
         return x.st_ino if stat_regular(x) and x.st_dev == r["dev"] else None
     orig, dest, copy, link = r["orig"], r["held"], r["ino"], r["link_ino"]; tmp = relink_tmp(orig, r["id"])
+    if not (plain_way(orig) and plain_way(dest, held_top(orig, dest))):   # one of the two places is reached through a link now: nothing there is touched, the record stays
+        note_error(f"holding bin: a move cut short was left alone for {orig}: a folder on the way to it or to its place in the bin is a link to another place"); return "lost"
     done = ("UPDATE held SET state=NULL, note=? WHERE id=?", ("a move cut short (a restart or a busy database) was finished afterwards", r["id"])); gone = ("DELETE FROM held WHERE id=?", (r["id"],))
     try:
         if link and ino(tmp) == link: os.remove(tmp)   # the library's spare name a relink made and had not used
@@ -1639,6 +1661,9 @@ def _restore_held(c, hid):
     if r["restored"]: return 409, {"error": "already put back"}
     if r["purged"]: return 409, {"error": f"its {HOLD_DAYS} days ran out and it was deleted; it cannot come back"}
     if r["state"]: return 409, {"error": "its move into the holding bin was cut short and is settled on the next scan; nothing was moved"}   # #47
+    if not any(r["orig"].startswith(x.rstrip("/") + "/") for x in SCAN_ROOTS if x.rstrip("/")): return 409, {"error": "its old place is outside the folders Dedupearr scans now, so it was not put back; nothing was moved"}
+    if not plain_way(r["orig"]): return 409, {"error": "a folder on the way to its old place is now a link to another place, so it was not put back; nothing was moved"}
+    if not plain_way(r["held"], held_top(r["orig"], r["held"])): return 409, {"error": "a folder inside the holding bin is a link to another place, so the file was left where it is; nothing was moved"}
     try: st = os.lstat(r["held"])
     except FileNotFoundError: return 409, {"error": "the file is no longer in the holding bin (someone moved it by hand)"}
     if (st.st_ino, st.st_size) != (r["ino"], r["size"]): return 409, {"error": "the file in the holding bin is not the one that went in, so it is left alone"}
@@ -1663,6 +1688,7 @@ def purge_holding(c, now=None, everything=False):
     everything=True is 'Delete all now' on the Actions tab: every file in the bin goes at once, its days left or not."""
     now = now or time.time(); n = b = 0; reconcile_holding(c)
     for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL AND at < ?", (now + 1 if everything else now - HOLD_DAYS * 86400,)).fetchall():
+        if not plain_way(r["held"], held_top(r["orig"], r["held"])): c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: a folder inside the holding bin is a link to another place", r["id"])); continue
         try: st = os.lstat(r["held"])
         except FileNotFoundError: c.execute("UPDATE held SET purged=?, note=? WHERE id=?", (now, "already gone from the bin", r["id"])); continue
         if (st.st_ino, st.st_size) != (r["ino"], r["size"]): c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: not the file that went in", r["id"])); continue
@@ -1879,6 +1905,7 @@ def _relink_fix(c, v, steps, now=None, tick=None, fresh=None):
     if path not in rows or twin not in rows or rows[twin]["kind"] != "library": return 409, {"error": "the last scan has no record of both files, so nothing was changed; scan again and look at the row once more"}
     path, twin = rows[path]["path"], rows[twin]["path"]
     def look():
+        if not (plain_way(path) and plain_way(twin)): return None, "a folder on the way to one of the two files is now a link to another place, so nothing was changed; scan again and look at the row once more"
         try: a, b = os.lstat(path), os.lstat(twin)
         except FileNotFoundError: return None, "one of the two files is no longer there; the next scan drops the row"
         if not (stat_regular(a) and stat_regular(b)): return None, "one of the two is not a plain file, so both are left alone"
