@@ -17,6 +17,8 @@ If your library and your downloads live on two different shares, hardlinks betwe
 
 If Dedupearr calls a folder **Unsorted folder**, it could not tell from the name whether it is library, downloads or a recycle bin. Add the folder to `LIBRARY_DIRS`, `DOWNLOAD_DIRS` or `RECYCLE_DIRS` (comma-separated, container paths such as `/data/films`) and it is judged on the next scan.
 
+Folder names are read from the top down, and the first one that says library, downloads or recycle bin decides: `/data/torrents/tv` is downloads, and a show called *Trash* in `/data/media/tv` is library. Every root folder of a connected arr is library, whatever is inside it is called. So if your download folder sits **inside** a folder with a library name (such as `/data/media/downloads`), name it in `DOWNLOAD_DIRS`; a recycle bin with a plain name inside one (such as `/data/media/trash`) goes in `RECYCLE_DIRS`. A bin whose name starts with a dot or a sign (`.recycle`, `.trash`, `#recycle`) is found without that, unless it is inside an arr's root folder.
+
 ## Docker compose (any Linux / NAS)
 
 ```bash

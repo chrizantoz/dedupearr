@@ -514,20 +514,22 @@ def words_category(text):
 
 def read_arr_roots():
     """Each arr's library folders (its root folders) and Sonarr's anime series folders: the most reliable answer to 'what kind of file is this'."""
-    roots, anime = [], []
+    roots, anime, by_app = [], [], {}   # by_app: only an arr that answered, with its own root folders (classify() remembers them)
     for app, cfg in ARRS.items():
         if not cfg["url"] or not cfg["key"]: continue
         H = {"X-Api-Key": cfg["key"]}
         try:
+            mine = []
             for rf in http_json(f"{cfg['url']}/api/{api_v(app)}/rootfolder", headers=H) or []:
                 pth = map_client_path(str(rf.get("path") or "")).rstrip("/")
-                if pth: roots.append((pth, "anime" if words_category(os.path.basename(pth)) == "anime" else APP_CATEGORY[app]))
+                if pth: roots.append((pth, "anime" if words_category(os.path.basename(pth)) == "anime" else APP_CATEGORY[app])); mine.append(pth)
+            by_app[app] = mine
             if app == "sonarr":
                 for se in http_json(f"{cfg['url']}/api/v3/series", headers=H) or []:
                     if str(se.get("seriesType", "")).lower() == "anime" and se.get("path"): anime.append(map_client_path(str(se["path"])).rstrip("/"))
         except Exception as e: note_error(f"{app} folders: {e}")
     roots.sort(key=lambda r: -len(r[0]))
-    return {"roots": roots, "anime": anime}
+    return {"roots": roots, "anime": anime, "roots_by_app": by_app}
 
 def category_of(path, ctx, twin=None, ci=None, ai=None):
     """What kind of media a file is, from the strongest evidence available:
@@ -901,16 +903,40 @@ def kv_get(c, k, d=None):
 def kv_set(c, k, v): c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)", (k, v)); c.commit()
 
 # -------------------------------------------------------------------------------------------------------------- classify
+KNOWN_LIBRARY = {"arr": [], "plex": []}   # folders an arr (its root folders) or Plex (its library folders) named as library, as of the last scan that heard from them
+def _hint_marked(word): return bool(word) and not word[0].isalnum()   # .trash, #recycle, @Recycle: a system folder's name, never a title
 def classify(path):
-    """library | download | recycle | other, from explicit prefixes first, then folder-name hints (recycle wins over the rest)."""
-    low = path.lower()
-    for kind, dirs in (("recycle", RECYCLE_DIRS), ("download", DOWNLOAD_DIRS), ("library", LIBRARY_DIRS)):
-        if any(low.startswith(d.lower() + "/") or low == d.lower() for d in dirs): return kind
+    """library | download | recycle | other.
+    1. A folder somebody named decides: LIBRARY_DIRS and each arr's root folders (library), DOWNLOAD_DIRS, RECYCLE_DIRS. When several hold the
+       file, the deepest one wins, and a tie goes to library. So nothing below an arr's root folder is a download or a bin because of a name.
+    2. Else a recycle-bin name that starts with a dot or a sign (.recycle, .trash, #recycle), anywhere in the path: no title has such a name.
+    3. Else the folder names are read from the top down and the first one on a hint list decides: /data/torrents/tv is downloads,
+       /data/media/tv/Trash is a show called Trash. A hint word inside one of Plex's library folders never makes a download or a bin."""
+    low = path.lower(); best = (-1, "")
+    for kind, dirs in (("library", [*LIBRARY_DIRS, *KNOWN_LIBRARY["arr"]]), ("download", DOWNLOAD_DIRS), ("recycle", RECYCLE_DIRS)):
+        for d in dirs:
+            dl = d.lower().rstrip("/")
+            if dl and (low.startswith(dl + "/") or low == dl) and len(dl) > best[0]: best = (len(dl), kind)
+    if best[1]: return best[1]
     parts = [p.lower() for p in path.split("/")[:-1]]
-    if any(p in RECYCLE_HINTS for p in parts): return "recycle"
-    if any(p in DOWNLOAD_HINTS for p in parts): return "download"
-    if any(p in LIBRARY_HINTS for p in parts): return "library"
+    if any(p in RECYCLE_HINTS and _hint_marked(p) for p in parts): return "recycle"
+    plex = min((len(f.rstrip("/").split("/")) for f in KNOWN_LIBRARY["plex"] if inside(path, f)), default=None)   # how many names lead to Plex's library folder
+    for i, p in enumerate(parts):
+        kind = "recycle" if p in RECYCLE_HINTS else "download" if p in DOWNLOAD_HINTS else "library" if p in LIBRARY_HINTS else None
+        if kind: return "library" if plex is not None and i >= plex else kind
     return "other"
+def remember_library(c, ctx):
+    """The folders the arrs and Plex name as library, kept for classify(). An arr or a Plex that did not answer this time keeps the folders it
+    named last time (a show must not turn into a recycle bin on the night its arr is down); one that is no longer connected is forgotten."""
+    try: old = json.loads(kv_get(c, "library_named") or "{}")
+    except ValueError: old = {}
+    old = old if isinstance(old, dict) else {}; was = old.get("arr") if isinstance(old.get("arr"), dict) else {}
+    arr = {a: [str(p) for p in ps] for a, ps in was.items() if a in ARRS and ARRS[a]["url"] and isinstance(ps, list)}
+    arr.update((ctx or {}).get("roots_by_app") or {})
+    px = (ctx or {}).get("plex")
+    plex = [f for f, _ in [*px["folders"], *px.get("unread", [])]] if px else [str(f) for f in (old.get("plex") if isinstance(old.get("plex"), list) else [])] if PLEX_URL else []
+    kv_set(c, "library_named", json.dumps({"arr": arr, "plex": plex}))
+    KNOWN_LIBRARY.update(arr=sorted({p.rstrip("/") for ps in arr.values() for p in ps if p.strip("/")}), plex=sorted({f.rstrip("/") or "/" for f in plex if f}))
 
 _QUALITY = re.compile(r"\b(480p|576p|720p|1080p|2160p|4k|uhd|web[- ]?dl|webrip|bluray|blu-ray|bdrip|remux|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|av1|hdr10?\+?|dv|dolby|atmos|dts|aac|ac3|ddp?5?\.?1|amzn|nf|dsnp|hmax|atvp|proper|repack|complete|multi|dual)\b.*$", re.I)
 def friendly_title(path):
@@ -1071,6 +1097,10 @@ def scan(c=None, now=None):
             if n % 500 == 0: c.commit()
         c.commit(); SCANNING["phase"] = "asking the download clients and the arrs"
         ctx = gather_context(frozenset(r[0] for r in c.execute("SELECT path FROM file"))); SCANNING["phase"] = "judging"
+        remember_library(c, ctx)   # what the arrs and Plex call library is known only now, so each file's kind is decided once more
+        for path, kind in [(r["path"], r["kind"]) for r in c.execute("SELECT path, kind FROM file")]:
+            if (k := classify(path)) != kind: c.execute("UPDATE file SET kind=? WHERE path=?", (k, path))
+        c.commit()
         wasted = judge(c, now, ctx)
         kv_set(c, "hidden_library", json.dumps(hidden_library(c)))   # #29: hidden folders judged as library, for About
         c.execute("INSERT INTO run(started,finished,files,bytes,wasted,note) VALUES(?,?,?,?,?,?)", (started, time.time(), n, total, wasted, "ok"))
@@ -2334,9 +2364,9 @@ SETTABLE = {   # name -> (group, kind, default, label, hint)
     "LIBRARY_DIRS": ("rules", "dirs", "", "Library folders", "Only when their names do not say so: folders inside the scanned folders, separated by commas."),
     "DOWNLOAD_DIRS": ("rules", "dirs", "", "Download folders", "Only when their names do not say so: folders inside the scanned folders, separated by commas."),
     "RECYCLE_DIRS": ("rules", "dirs", "", "Recycle-bin folders", "Only when their names do not say so: folders inside the scanned folders, separated by commas."),
-    "LIBRARY_HINTS": ("rules", "words", _HINT_DEFAULTS["LIBRARY_HINTS"], "Folder names that mean library", "A folder with one of these names, anywhere in the path, is library. Separated by commas."),
+    "LIBRARY_HINTS": ("rules", "words", _HINT_DEFAULTS["LIBRARY_HINTS"], "Folder names that mean library", "A folder with one of these names is library. The folder names are read from the top down and the first one on any of the three lists decides. Separated by commas."),
     "DOWNLOAD_HINTS": ("rules", "words", _HINT_DEFAULTS["DOWNLOAD_HINTS"], "Folder names that mean downloads", "Separated by commas."),
-    "RECYCLE_HINTS": ("rules", "words", _HINT_DEFAULTS["RECYCLE_HINTS"], "Folder names that mean a recycle bin", "These win over the two lists above. Separated by commas."),
+    "RECYCLE_HINTS": ("rules", "words", _HINT_DEFAULTS["RECYCLE_HINTS"], "Folder names that mean a recycle bin", "A name that starts with a dot or a sign (.trash, #recycle) wins wherever it is; a plain word like trash counts from the top down, like the two lists above. Nothing below an arr's root folder or a library folder you named is ever a recycle bin by name. Separated by commas."),
     "SKIP_DIRS": ("rules", "skipdirs", "", "Folders the scan skips", "Full paths, separated by commas, such as /data/media/home-videos. Nothing inside them is scanned, judged or fixed. For a folder you keep out of Plex on purpose; Skip this folder on a row adds one."),
 }
 CONN_GROUPS = {"Sonarr": ["SONARR_URL", "SONARR_APIKEY"], "Radarr": ["RADARR_URL", "RADARR_APIKEY"], "Whisparr": ["WHISPARR_URL", "WHISPARR_APIKEY"], "Sportarr": ["SPORTARR_URL", "SPORTARR_APIKEY"],
