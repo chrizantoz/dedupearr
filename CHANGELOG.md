@@ -2,7 +2,10 @@
 
 All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 
-## v0.5.0 — 2026-12-17
+## v0.6.0 — unreleased
+- Fix (#80): the staged update (`docs/dedupearr-deploy.sh`) compared the new version with production's last scan, which can be most of a day old; what changed in the library since then looked like a fault and held a good release back. When production's last scan is older than `PROD_SCAN_MAX_AGE` (2 hours; `0` = never), production now scans first, and the log says so. A scan already running is waited for. Like the nightly scan, that scan also empties held files whose holding time is over.
+
+## v0.5.0 — 2026-12-18
 - New (#24): when a fix removes a torrent, the held file keeps that torrent's magnet link, and the holding bin offers **Copy magnet link**. Dedupearr never adds a torrent to a client.
 - New (#14): on an Unraid share, a download and a library file on two different disks are explained as such instead of offering a relink that cannot work. The relink asks again right before it runs.
 - New (#12): a finished download that matches nothing by name or path is tied to its library file through Sonarr's or Radarr's import history (same download id). The row says so, and it changes nothing about what may be removed.
