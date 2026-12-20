@@ -1447,8 +1447,26 @@ DISK_HELPERS = ("os.stat", "os.lstat", "os.open", "open", "os.rename", "os.link"
                 "lock_take", "lock_drop", "lock_holder", "_lock_marker", "_lock_read", "same_bytes", "tidy_holding")
 # ------------------------------------------------------------------- the lock shared with Auditarr (P3.5): one marker per file, in a folder both apps can see
 LOCK_DIR = _env("LOCK_DIR") or (SCAN_ROOTS[0].rstrip("/") + "/.fix-locks"); LOCK_STALE_H = float(_env("LOCK_STALE_H", "6") or 6); LOCK_APP = "Dedupearr"
-_LOCKS = {}; _LOCKS_GUARD = threading.Lock()   # marker -> how many times this app holds it right now
+_LOCKS = {}; _LOCKS_GUARD = threading.Lock()   # marker -> [the thread that holds it, how many times it took it]
 class FileBusy(RuntimeError): pass
+SAY_IN_FLIGHT = "This file is already being moved by an earlier press, so nothing was changed by this one; wait a moment for that one to finish"
+IN_FLIGHT = {}; _FLIGHT_GUARD = threading.Lock()   # path -> [the thread that is changing the file right now, how many times it claimed it]
+def flight_take(paths):
+    """Claim every one of these files for this thread, or none: a second press on a file whose fix is under way is refused (raises FileBusy)
+    before it looks at the disk. The same thread may claim a file again (a fix that calls the holding bin). Works with no lock folder too.
+    Returns what to hand to flight_drop."""
+    me = threading.get_ident(); paths = list(dict.fromkeys(paths))
+    with _FLIGHT_GUARD:
+        if any(IN_FLIGHT[p][0] != me for p in paths if p in IN_FLIGHT): raise FileBusy(SAY_IN_FLIGHT)
+        for p in paths: IN_FLIGHT.setdefault(p, [me, 0])[1] += 1
+    return paths
+def flight_drop(paths):
+    with _FLIGHT_GUARD:
+        for p in paths or ():
+            h = IN_FLIGHT.get(p)
+            if h:
+                h[1] -= 1
+                if h[1] <= 0: IN_FLIGHT.pop(p, None)
 def _lock_marker(path):
     """The marker is named after the file's number on the disk (its inode), not its name: two names of one file share one lock, and the two
     apps need not see the media under the same folder names."""
@@ -1475,8 +1493,11 @@ def lock_take(path, what):
     No lock folder (or a read-only one) means no lock: the fix runs as it did before."""
     marker = _lock_marker(path)
     if not marker: return None
+    me = threading.get_ident()
     with _LOCKS_GUARD:
-        if _LOCKS.get(marker): _LOCKS[marker] += 1; return marker
+        if (h := _LOCKS.get(marker)):   # held by this app already: the same thread may take it again, another thread may not
+            if h[0] != me: raise FileBusy(SAY_IN_FLIGHT)
+            h[1] += 1; return marker
         for _ in (0, 1):
             try:
                 if not os.path.isdir(LOCK_DIR): os.mkdir(LOCK_DIR)
@@ -1489,13 +1510,13 @@ def lock_take(path, what):
                 continue
             except OSError: return None
             with os.fdopen(fd, "w") as fh: json.dump(dict(app=LOCK_APP, what=what, path=path, since=time.time()), fh)
-            _LOCKS[marker] = 1; return marker
+            _LOCKS[marker] = [me, 1]; return marker
     raise FileBusy("Another app took this file at the same moment, so nothing was changed; try again in a minute")
 def lock_drop(marker):
     if not marker: return
     with _LOCKS_GUARD:
-        n = _LOCKS.get(marker, 0) - 1
-        if n > 0: _LOCKS[marker] = n; return
+        h = _LOCKS.get(marker)
+        if h and h[1] > 1: h[1] -= 1; return
         _LOCKS.pop(marker, None)
         try: os.remove(marker)
         except OSError: pass
@@ -1541,11 +1562,11 @@ def hold_file(c, path, kind, why, now=None, link_to=None):
     if (no := skip_refusal(path, link_to)): return 409, {"error": no}   # #38: by name, before the lock looks at the disk (#30)
     f = c.execute("SELECT path FROM file WHERE path=?", (path,)).fetchone()   # the lock looks at the disk too, so it only ever gets a path the scan recorded (CodeQL #13)
     if not f: return 409, {"error": "the last scan has no record of that file, so nothing was moved; scan again and look at the row once more"}
-    path = f["path"]
-    try: tok = lock_take(path, "moving it to the holding bin")
-    except FileBusy as e: return 409, {"error": str(e)}
+    path = f["path"]; mine = tok = None
+    try: mine = flight_take([path]); tok = lock_take(path, "moving it to the holding bin")
+    except FileBusy as e: flight_drop(mine); return 409, {"error": str(e)}
     try: return _hold_file(c, path, kind, why, now, link_to)
-    finally: lock_drop(tok)
+    finally: lock_drop(tok); flight_drop(mine)
 MOVING = set()   # #47: held rows whose move this process is making right now; reconcile_holding never settles them under its feet
 def relink_tmp(orig, hid): return os.path.join(os.path.dirname(orig), f".dedupearr-relink-{hid}.tmp")   # the library's spare name, beside the download, for one step
 def _hold_file(c, path, kind, why, now=None, link_to=None):
@@ -1574,8 +1595,10 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
         return 500, {"error": f"the move failed, nothing was changed: {e.strerror or e}"}
     # #47: the record is written before the file moves, marked 'moving'. A process that dies, or a database that is busy, between the move and
     # its record can then never leave a file in the bin that nothing records (no Put back, never deleted): reconcile_holding finishes or undoes the step
-    row = {"orig": path, "held": dest, "dev": st.st_dev, "ino": st.st_ino, "link_ino": lt.st_ino if lt else None, "kind": kind}
+    row = {"orig": path, "held": dest, "dev": st.st_dev, "ino": st.st_ino, "link_ino": lt.st_ino if lt else None, "kind": kind, "made": set()}   # made: the steps on the disk this call itself took
     try:
+        if c.execute("SELECT 1 FROM held WHERE held=? AND restored IS NULL AND purged IS NULL AND (state IS NULL OR state='moving')", (dest,)).fetchone():   # another move, done or under way, owns that place in the bin
+            return 409, {"error": "the holding bin already holds a file at that place; nothing was moved"}
         row["id"] = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,state,link_ino) VALUES(?,?,?,?,?,?,?,?,'moving',?)", (path, dest, st.st_size, st.st_dev, st.st_ino, now, kind, why[:300], row["link_ino"])).lastrowid
         MOVING.add(row["id"]); c.commit()   # marked as ours before anyone else can see the record, so a scan beside this never settles a move under way
     except sqlite3.Error as e: MOVING.discard(row.get("id")); _rollback(c); return 503, {"error": f"the database is busy ({e}), so nothing was moved; try again in a minute"}
@@ -1583,8 +1606,8 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
     try:
         try:
             if link_to:   # link-then-rename (#47): the copy first gets a second name in the bin, then the library file takes the download's name in one step, so the name is never missing
-                os.link(path, dest); os.link(link_to, relink_tmp(path, hid)); os.rename(relink_tmp(path, hid), path)
-            else: os.rename(path, dest)
+                os.link(path, dest); row["made"].add("dest"); os.link(link_to, relink_tmp(path, hid)); os.rename(relink_tmp(path, hid), path)
+            else: os.rename(path, dest); row["made"].add("dest")
         except OSError as e:
             res = _settle(c, row, finish=False)   # put back the half that happened: the file stays at its place, no extra name left in the bin
             if link_to: return 500, {"error": ("The two files sit on different disks of the pool, and one file cannot have a name on two disks." if e.errno == 18 else f"The hardlink could not be made ({e.strerror or e}).") + (" The copy is back in its place; nothing was changed." if res == "undone" else " Part of it could not be put back; it is written on the About tab.")}
@@ -1615,10 +1638,14 @@ def _settle(c, r, finish=True):
     if not (plain_way(orig) and plain_way(dest, held_top(orig, dest))):   # one of the two places is reached through a link now: nothing there is touched, the record stays
         note_error(f"holding bin: a move cut short was left alone for {orig}: a folder on the way to it or to its place in the bin is a link to another place"); return "lost"
     done = ("UPDATE held SET state=NULL, note=? WHERE id=?", ("a move cut short (a restart or a busy database) was finished afterwards", r["id"])); gone = ("DELETE FROM held WHERE id=?", (r["id"],))
+    made = r.get("made")   # None: a record found after a restart, with only the disk and the other records to go by
+    try: other = c.execute("SELECT 1 FROM held WHERE held=? AND id!=? AND restored IS NULL AND purged IS NULL AND (state IS NULL OR (state='moving' AND id<?))", (dest, r["id"], r["id"])).fetchone()
+    except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not look up who owns a place in the bin ({e}); the next start looks again"); return "lost"
     try:
         if link and ino(tmp) == link: os.remove(tmp)   # the library's spare name a relink made and had not used
         at_o, at_d = ino(orig), ino(dest)
-        if at_d == copy and at_o == copy: os.remove(dest); res, sql = "undone", gone   # a second name of a file that never left its place
+        if (made is not None and "dest" not in made) or other: res, sql = "undone", gone   # the name in the bin is another move's, not this one's: this move never happened, so there is nothing of its own to undo
+        elif at_d == copy and at_o == copy: os.remove(dest); res, sql = "undone", gone   # a second name of a file that never left its place
         elif at_d == copy and at_o is None:
             if finish and not link: res, sql = "done", done   # moved: only the record was missing
             else: os.rename(dest, orig); res, sql = "undone", gone   # back to its old name; a download name is never left missing
@@ -1650,11 +1677,11 @@ def reconcile_holding(c):
 def restore_held(c, hid):
     """Put a held file back where it was. Refuses when its old place is taken or the file in the bin is not the one that went in,
     or while Auditarr is changing the file that sits at its old place (after a relink that is the library file)."""
-    r = c.execute("SELECT orig FROM held WHERE id=?", (hid,)).fetchone()
-    try: tok = lock_take(r["orig"], "putting a file back from the holding bin") if r else None
-    except FileBusy as e: return 409, {"error": str(e)}
+    r = c.execute("SELECT orig FROM held WHERE id=?", (hid,)).fetchone(); mine = tok = None
+    try: mine = flight_take([r["orig"]]) if r else None; tok = lock_take(r["orig"], "putting a file back from the holding bin") if r else None
+    except FileBusy as e: flight_drop(mine); return 409, {"error": str(e)}
     try: return _restore_held(c, hid)
-    finally: lock_drop(tok)
+    finally: lock_drop(tok); flight_drop(mine)
 def _restore_held(c, hid):
     r = c.execute("SELECT * FROM held WHERE id=?", (hid,)).fetchone()
     if not r: return 404, {"error": "nothing like that in the holding bin"}
@@ -1875,6 +1902,7 @@ def remove_fix(c, v, steps, now=None, fresh=None):
     return 200, obj
 # ---------------------------------------------------------------------------------------------------------------- relink (P3.3)
 FIXING = {"path": None, "since": 0, "done": 0, "total": 0, "last": None}   # one long fix at a time; the page shows its progress and its result
+FIX_GUARD = threading.Lock()   # FIXING is looked at and set in one step, so two presses at the same moment never both start a long fix
 def same_bytes(a, b, tick=None):
     """True when the two files hold exactly the same bytes. Read side by side, so it stops at the first difference and trusts no stored checksum."""
     with open(a, "rb", buffering=0) as fa, open(b, "rb", buffering=0) as fb:
@@ -1888,13 +1916,15 @@ def relink_fix(c, v, steps, now=None, tick=None, fresh=None):
     file at its name (the client keeps seeding the same bytes), check the two names are one file. Any failure puts the copy back. Returns (code, obj).
     Both files stay locked for the whole fix, so Auditarr never rewrites the library file while it is being compared and linked."""
     if (no := skip_refusal(v["path"], v.get("twin"))): return 409, {"error": no}   # #38: before either file is locked
-    toks = []
+    toks = []; mine = None
     try:
+        mine = flight_take([v["path"]])
         for p in (v["path"], v.get("twin") or ""): toks.append(lock_take(p, "making two copies one file"))
         return _relink_fix(c, v, steps, now, tick, fresh)
     except FileBusy as e: return 409, {"error": str(e)}
     finally:
         for t in toks: lock_drop(t)
+        flight_drop(mine)
 def _relink_fix(c, v, steps, now=None, tick=None, fresh=None):
     path, twin = v["path"], v.get("twin") or ""; ci = _j(v, "client")
     if ci and not ci.get("finished"): return 409, {"error": "the client is still downloading this file, so nothing was changed"}
@@ -1954,6 +1984,11 @@ def remove_pack(c, v, torrent, paths, why, now=None, cfg=None):
     if unknown: return 409, {"error": f"this torrent holds {len(unknown)} large file(s) the last scan has no verdict for, so nothing was changed; scan again and look at the row once more"}
     hold, stay, why_not = pack_plan(list(rows.values()), {r["path"] for r in c.execute("SELECT path FROM ignored")})
     if why_not: return 409, {"error": "Nothing was changed: " + why_not + "."}
+    try: mine = flight_take(hold)   # every file of the torrent, or none: a press on another file of it waits its turn
+    except FileBusy as e: return 409, {"error": str(e)}
+    try: return _remove_pack(c, v, torrent, rows, hold, stay, why, now, cfg)
+    finally: flight_drop(mine)
+def _remove_pack(c, v, torrent, rows, hold, stay, why, now=None, cfg=None):
     held = []
     def back(msg, code):
         ok = all(restore_held(c, h)[0] == 200 for h in reversed(held))
@@ -1990,11 +2025,19 @@ def ui_fix(c, path, background=False, fresh=None):
             steps = [steps[0], f"Move all {len(hold)} files of this torrent that the library does not need into the holding bin under {HOLDING_DIR} ({human(frees)}; nothing is deleted)."] + ([f"Leave the {stay} file{'s' if stay != 1 else ''} that {'are' if stay != 1 else 'is'} linked to the library where {'they are' if stay != 1 else 'it is'}; {'they cost' if stay != 1 else 'it costs'} no space."] if stay else []) + [steps[-1].replace("Keep it", "Keep them").replace("delete it", "delete them")]
     if FIX_MODE == "off": return 403, {"error": "fixes are switched off (FIX_MODE=off); the plan is still shown on the row"}
     if FIX_MODE == "on" and kind == "relink" and background:
-        FIXING.update(path=path, since=time.time(), done=0, total=v.get("size") or 0); threading.Thread(target=relink_job, args=(v, steps), daemon=True).start()
+        with FIX_GUARD:
+            if FIXING["path"]: return 409, {"error": "another fix is still comparing two big files; try again when it is done"}
+            with _FLIGHT_GUARD:
+                if path in IN_FLIGHT: return 409, {"error": SAY_IN_FLIGHT}
+            FIXING.update(path=path, since=time.time(), done=0, total=v.get("size") or 0)
+        threading.Thread(target=relink_job, args=(v, steps), daemon=True).start()
         return 202, {"ok": True, "dry_run": False, "started": True, "kind": kind, "steps": steps, "note": "Comparing both files byte for byte first; a big file takes a few minutes. The row shows the progress and the result."}
     if FIX_MODE == "on" and kind in LIVE_KINDS:
-        code, obj = (relink_fix(c, v, steps, fresh=fresh) if kind == "relink" else remove_fix(c, v, steps, fresh=fresh) if kind == "remove" else orphan_fix(c, v, steps, fresh) if kind == "bin"
-                     else hold_file(c, path, kind, f"{v['code']}: " + " | ".join(steps)))
+        try: mine = flight_take([path])   # one press at a time per file, from before the clients are asked until the file has moved
+        except FileBusy as e: return 409, {"error": str(e)}
+        try: code, obj = (relink_fix(c, v, steps, fresh=fresh) if kind == "relink" else remove_fix(c, v, steps, fresh=fresh) if kind == "remove" else orphan_fix(c, v, steps, fresh) if kind == "bin"
+                          else hold_file(c, path, kind, f"{v['code']}: " + " | ".join(steps)))
+        finally: flight_drop(mine)
         if code != 200: record_action(c, "on", kind, path, " | ".join(steps), "refused: " + obj.get("error", ""))
         return code, dict(obj, kind=kind, steps=steps)
     later = FIX_MODE == "on" and kind not in LIVE_KINDS

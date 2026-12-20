@@ -1,7 +1,7 @@
 """Safety gate for the fixes: what must never happen to a person's files, whatever their folders are called and whatever changes between
 the scan and the press. On the fake disk with the fake clients; nothing here touches a real file.
 Run: python tests/safety.py   Exit 1 on failure."""
-import os, sys, time, tempfile, socket, atexit, shutil
+import os, sys, time, tempfile, socket, atexit, shutil, threading
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT); sys.path.insert(0, os.path.dirname(__file__))
 TMP = tempfile.mkdtemp(prefix="dedupearr-safe-"); DATA = os.path.join(TMP, "data")
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the fake disk goes when the test ends, pass or fail (#36)
@@ -108,5 +108,64 @@ bdir = os.path.dirname(P["s_bin2"]); os.makedirs(OUT + "/cut"); undo = swap(bdir
 check("links: a move cut short is not put back through a folder that is now a link", res == "lost" and os.path.exists(obj["dest"]) and os.listdir(OUT + "/cut") == [], (res, tree(OUT + "/cut")))
 undo(); res = d._settle(c, row, finish=False)
 check("links: and with the real folder back it is put back", res == "undone" and os.path.exists(P["s_bin2"]), res)
+
+# ---------------------------------------------------------------- two presses on one file at the same moment (QA round 4, MEDIUM-1)
+it = rescan(); p = P["s_bin3"]; got = {}
+def other_thread(fn):
+    t = threading.Thread(target=lambda: got.__setitem__("x", fn())); t.start(); t.join(20); return got.pop("x", "no answer")
+def busy(fn):
+    try: fn(); return ""
+    except d.FileBusy as e: return str(e)
+tok = d.lock_take(p, "a test"); again = d.lock_take(p, "the same test")
+check("two presses: the lock on a file is one thread's; the same thread may take it twice, another thread is told the file is already being moved",
+      tok and again == tok and "already being moved" in other_thread(lambda: busy(lambda: d.lock_drop(d.lock_take(p, "a second press")))), (tok, again))
+d.lock_drop(again); d.lock_drop(tok); took = other_thread(lambda: busy(lambda: d.lock_drop(d.lock_take(p, "afterwards"))))
+check("two presses: once the lock is dropped another thread gets it, and no marker is left", took == "" and not d._LOCKS and os.listdir(d.LOCK_DIR) == [], (took, d._LOCKS))
+lock_dir = d.LOCK_DIR; d.LOCK_DIR = os.path.join(TMP, "no", "such", "folder")   # no lock folder at all: the app must still take one press at a time
+real_rename = os.rename; inside = threading.Event(); gate = threading.Event(); ans = {}
+def slow_rename(a, b):
+    if a == p and threading.current_thread().name == "first press": inside.set(); gate.wait(20)   # the first press stops right before its file moves
+    return real_rename(a, b)
+def press(name):
+    cx = d.db()
+    try: ans[name] = d.ui_fix(cx, p)
+    finally: cx.close()
+os.rename = slow_rename; first = threading.Thread(target=press, args=("first",), name="first press"); first.start(); inside.wait(20)
+press("second"); gate.set(); first.join(20); os.rename = real_rename; d.LOCK_DIR = lock_dir
+rows = c.execute("SELECT * FROM held WHERE orig=? AND restored IS NULL AND purged IS NULL", (p,)).fetchall()
+check("two presses: the second press on a file whose move is under way is refused in plain words", ans.get("second", (0, {}))[0] == 409 and "already being moved" in ans["second"][1].get("error", ""), ans.get("second"))
+check("two presses: the first press finishes: the file is in the holding bin, once, and Put back returns it", ans.get("first", (0, {}))[0] == 200 and len(rows) == 1 and rows[0]["state"] is None
+      and os.path.exists(rows[0]["held"]) and not os.path.exists(p) and d.restore_held(c, rows[0]["id"])[0] == 200 and os.path.exists(p), (ans.get("first"), [dict(r) for r in rows]))
+check("two presses: nothing is left claimed afterwards", not d.IN_FLIGHT and not d._LOCKS, (d.IN_FLIGHT, d._LOCKS))
+# a move that failed half-way undoes only its own steps: the name in the bin here was made by another press
+it = rescan(); p = P["s_bin4"]; st = os.lstat(p); dest = d.hold_target(p, time.time()); os.makedirs(os.path.dirname(dest), exist_ok=True); os.link(p, dest)
+rid = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,state) VALUES(?,?,?,?,?,?,'empty','a second press','moving')", (p, dest, st.st_size, st.st_dev, st.st_ino, time.time())).lastrowid; c.commit()
+row = {"id": rid, "orig": p, "held": dest, "dev": st.st_dev, "ino": st.st_ino, "link_ino": None, "kind": "empty", "made": set()}
+res = d._settle(c, row, finish=False)
+check("two presses: a press that made no name in the bin removes none when it gives up", res == "undone" and os.path.exists(dest) and os.path.exists(p) and not c.execute("SELECT 1 FROM held WHERE id=?", (rid,)).fetchone(), (res, os.path.exists(dest)))
+os.remove(p)   # as if the other press had finished its move: the file is in the bin under that press's record
+a = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why) VALUES(?,?,?,?,?,?,'empty','the first press')", (p, dest, st.st_size, st.st_dev, st.st_ino, time.time())).lastrowid
+b = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,state) VALUES(?,?,?,?,?,?,'empty','a second press','moving')", (p, dest, st.st_size, st.st_dev, st.st_ino, time.time())).lastrowid; c.commit()
+out = d.reconcile_holding(c); live = [r["id"] for r in c.execute("SELECT id FROM held WHERE orig=? AND restored IS NULL AND purged IS NULL", (p,))]
+check("two presses: after a restart a second record for a file another record holds is dropped: one file in the bin, one record, still in the bin", out == {"undone": 1} and live == [a] and os.path.exists(dest) and not os.path.exists(p), (out, live))
+check("two presses: and that record puts the file back", d.restore_held(c, a)[0] == 200 and os.path.exists(p))
+# the long fix (two big files compared beside the page): looked at and started in one step
+it = rescan(); p = P["s_dup_dl"]; meet = threading.Barrier(2, timeout=5); real_plan, real_job = d.plan_fix, d.relink_job; started = []; release = threading.Event(); ans = {}
+def plan_together(v):
+    try: meet.wait()   # both presses are past the first look at FIXING before either starts the fix
+    except threading.BrokenBarrierError: pass
+    return real_plan(v)
+def job(v, steps): started.append(v["path"]); release.wait(20); d.FIXING.update(path=None)
+def press_long(name):
+    cx = d.db()
+    try: ans[name] = d.ui_fix(cx, p, background=True)
+    finally: cx.close()
+d.plan_fix, d.relink_job = plan_together, job
+ts = [threading.Thread(target=press_long, args=(n,)) for n in ("one", "two")]; [t.start() for t in ts]; [t.join(20) for t in ts]; time.sleep(0.2)
+codes = sorted(a[0] for a in ans.values()); n_started = len(started); release.set(); d.plan_fix, d.relink_job = real_plan, real_job
+for _ in range(100):
+    if not d.FIXING["path"]: break
+    time.sleep(0.05)
+check("two presses: two presses at the same moment start one long fix, and the other is told to wait", codes == [202, 409] and n_started == 1, (codes, n_started, ans))
 
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)
