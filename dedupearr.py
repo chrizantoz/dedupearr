@@ -514,20 +514,22 @@ def words_category(text):
 
 def read_arr_roots():
     """Each arr's library folders (its root folders) and Sonarr's anime series folders: the most reliable answer to 'what kind of file is this'."""
-    roots, anime = [], []
+    roots, anime, by_app = [], [], {}   # by_app: only an arr that answered, with its own root folders (classify() remembers them)
     for app, cfg in ARRS.items():
         if not cfg["url"] or not cfg["key"]: continue
         H = {"X-Api-Key": cfg["key"]}
         try:
+            mine = []
             for rf in http_json(f"{cfg['url']}/api/{api_v(app)}/rootfolder", headers=H) or []:
                 pth = map_client_path(str(rf.get("path") or "")).rstrip("/")
-                if pth: roots.append((pth, "anime" if words_category(os.path.basename(pth)) == "anime" else APP_CATEGORY[app]))
+                if pth: roots.append((pth, "anime" if words_category(os.path.basename(pth)) == "anime" else APP_CATEGORY[app])); mine.append(pth)
+            by_app[app] = mine
             if app == "sonarr":
                 for se in http_json(f"{cfg['url']}/api/v3/series", headers=H) or []:
                     if str(se.get("seriesType", "")).lower() == "anime" and se.get("path"): anime.append(map_client_path(str(se["path"])).rstrip("/"))
         except Exception as e: note_error(f"{app} folders: {e}")
     roots.sort(key=lambda r: -len(r[0]))
-    return {"roots": roots, "anime": anime}
+    return {"roots": roots, "anime": anime, "roots_by_app": by_app}
 
 def category_of(path, ctx, twin=None, ci=None, ai=None):
     """What kind of media a file is, from the strongest evidence available:
@@ -901,16 +903,40 @@ def kv_get(c, k, d=None):
 def kv_set(c, k, v): c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES(?,?)", (k, v)); c.commit()
 
 # -------------------------------------------------------------------------------------------------------------- classify
+KNOWN_LIBRARY = {"arr": [], "plex": []}   # folders an arr (its root folders) or Plex (its library folders) named as library, as of the last scan that heard from them
+def _hint_marked(word): return bool(word) and not word[0].isalnum()   # .trash, #recycle, @Recycle: a system folder's name, never a title
 def classify(path):
-    """library | download | recycle | other, from explicit prefixes first, then folder-name hints (recycle wins over the rest)."""
-    low = path.lower()
-    for kind, dirs in (("recycle", RECYCLE_DIRS), ("download", DOWNLOAD_DIRS), ("library", LIBRARY_DIRS)):
-        if any(low.startswith(d.lower() + "/") or low == d.lower() for d in dirs): return kind
+    """library | download | recycle | other.
+    1. A folder somebody named decides: LIBRARY_DIRS and each arr's root folders (library), DOWNLOAD_DIRS, RECYCLE_DIRS. When several hold the
+       file, the deepest one wins, and a tie goes to library. So nothing below an arr's root folder is a download or a bin because of a name.
+    2. Else a recycle-bin name that starts with a dot or a sign (.recycle, .trash, #recycle), anywhere in the path: no title has such a name.
+    3. Else the folder names are read from the top down and the first one on a hint list decides: /data/torrents/tv is downloads,
+       /data/media/tv/Trash is a show called Trash. A hint word inside one of Plex's library folders never makes a download or a bin."""
+    low = path.lower(); best = (-1, "")
+    for kind, dirs in (("library", [*LIBRARY_DIRS, *KNOWN_LIBRARY["arr"]]), ("download", DOWNLOAD_DIRS), ("recycle", RECYCLE_DIRS)):
+        for d in dirs:
+            dl = d.lower().rstrip("/")
+            if dl and (low.startswith(dl + "/") or low == dl) and len(dl) > best[0]: best = (len(dl), kind)
+    if best[1]: return best[1]
     parts = [p.lower() for p in path.split("/")[:-1]]
-    if any(p in RECYCLE_HINTS for p in parts): return "recycle"
-    if any(p in DOWNLOAD_HINTS for p in parts): return "download"
-    if any(p in LIBRARY_HINTS for p in parts): return "library"
+    if any(p in RECYCLE_HINTS and _hint_marked(p) for p in parts): return "recycle"
+    plex = min((len(f.rstrip("/").split("/")) for f in KNOWN_LIBRARY["plex"] if inside(path, f)), default=None)   # how many names lead to Plex's library folder
+    for i, p in enumerate(parts):
+        kind = "recycle" if p in RECYCLE_HINTS else "download" if p in DOWNLOAD_HINTS else "library" if p in LIBRARY_HINTS else None
+        if kind: return "library" if plex is not None and i >= plex else kind
     return "other"
+def remember_library(c, ctx):
+    """The folders the arrs and Plex name as library, kept for classify(). An arr or a Plex that did not answer this time keeps the folders it
+    named last time (a show must not turn into a recycle bin on the night its arr is down); one that is no longer connected is forgotten."""
+    try: old = json.loads(kv_get(c, "library_named") or "{}")
+    except ValueError: old = {}
+    old = old if isinstance(old, dict) else {}; was = old.get("arr") if isinstance(old.get("arr"), dict) else {}
+    arr = {a: [str(p) for p in ps] for a, ps in was.items() if a in ARRS and ARRS[a]["url"] and isinstance(ps, list)}
+    arr.update((ctx or {}).get("roots_by_app") or {})
+    px = (ctx or {}).get("plex")
+    plex = [f for f, _ in [*px["folders"], *px.get("unread", [])]] if px else [str(f) for f in (old.get("plex") if isinstance(old.get("plex"), list) else [])] if PLEX_URL else []
+    kv_set(c, "library_named", json.dumps({"arr": arr, "plex": plex}))
+    KNOWN_LIBRARY.update(arr=sorted({p.rstrip("/") for ps in arr.values() for p in ps if p.strip("/")}), plex=sorted({f.rstrip("/") or "/" for f in plex if f}))
 
 _QUALITY = re.compile(r"\b(480p|576p|720p|1080p|2160p|4k|uhd|web[- ]?dl|webrip|bluray|blu-ray|bdrip|remux|hdtv|dvdrip|x264|x265|h\.?264|h\.?265|hevc|av1|hdr10?\+?|dv|dolby|atmos|dts|aac|ac3|ddp?5?\.?1|amzn|nf|dsnp|hmax|atvp|proper|repack|complete|multi|dual)\b.*$", re.I)
 def friendly_title(path):
@@ -1071,6 +1097,10 @@ def scan(c=None, now=None):
             if n % 500 == 0: c.commit()
         c.commit(); SCANNING["phase"] = "asking the download clients and the arrs"
         ctx = gather_context(frozenset(r[0] for r in c.execute("SELECT path FROM file"))); SCANNING["phase"] = "judging"
+        remember_library(c, ctx)   # what the arrs and Plex call library is known only now, so each file's kind is decided once more
+        for path, kind in [(r["path"], r["kind"]) for r in c.execute("SELECT path, kind FROM file")]:
+            if (k := classify(path)) != kind: c.execute("UPDATE file SET kind=? WHERE path=?", (k, path))
+        c.commit()
         wasted = judge(c, now, ctx)
         kv_set(c, "hidden_library", json.dumps(hidden_library(c)))   # #29: hidden folders judged as library, for About
         c.execute("INSERT INTO run(started,finished,files,bytes,wasted,note) VALUES(?,?,?,?,?,?)", (started, time.time(), n, total, wasted, "ok"))
@@ -1417,8 +1447,26 @@ DISK_HELPERS = ("os.stat", "os.lstat", "os.open", "open", "os.rename", "os.link"
                 "lock_take", "lock_drop", "lock_holder", "_lock_marker", "_lock_read", "same_bytes", "tidy_holding")
 # ------------------------------------------------------------------- the lock shared with Auditarr (P3.5): one marker per file, in a folder both apps can see
 LOCK_DIR = _env("LOCK_DIR") or (SCAN_ROOTS[0].rstrip("/") + "/.fix-locks"); LOCK_STALE_H = float(_env("LOCK_STALE_H", "6") or 6); LOCK_APP = "Dedupearr"
-_LOCKS = {}; _LOCKS_GUARD = threading.Lock()   # marker -> how many times this app holds it right now
+_LOCKS = {}; _LOCKS_GUARD = threading.Lock()   # marker -> [the thread that holds it, how many times it took it]
 class FileBusy(RuntimeError): pass
+SAY_IN_FLIGHT = "This file is already being moved by an earlier press, so nothing was changed by this one; wait a moment for that one to finish"
+IN_FLIGHT = {}; _FLIGHT_GUARD = threading.Lock()   # path -> [the thread that is changing the file right now, how many times it claimed it]
+def flight_take(paths):
+    """Claim every one of these files for this thread, or none: a second press on a file whose fix is under way is refused (raises FileBusy)
+    before it looks at the disk. The same thread may claim a file again (a fix that calls the holding bin). Works with no lock folder too.
+    Returns what to hand to flight_drop."""
+    me = threading.get_ident(); paths = list(dict.fromkeys(paths))
+    with _FLIGHT_GUARD:
+        if any(IN_FLIGHT[p][0] != me for p in paths if p in IN_FLIGHT): raise FileBusy(SAY_IN_FLIGHT)
+        for p in paths: IN_FLIGHT.setdefault(p, [me, 0])[1] += 1
+    return paths
+def flight_drop(paths):
+    with _FLIGHT_GUARD:
+        for p in paths or ():
+            h = IN_FLIGHT.get(p)
+            if h:
+                h[1] -= 1
+                if h[1] <= 0: IN_FLIGHT.pop(p, None)
 def _lock_marker(path):
     """The marker is named after the file's number on the disk (its inode), not its name: two names of one file share one lock, and the two
     apps need not see the media under the same folder names."""
@@ -1445,8 +1493,11 @@ def lock_take(path, what):
     No lock folder (or a read-only one) means no lock: the fix runs as it did before."""
     marker = _lock_marker(path)
     if not marker: return None
+    me = threading.get_ident()
     with _LOCKS_GUARD:
-        if _LOCKS.get(marker): _LOCKS[marker] += 1; return marker
+        if (h := _LOCKS.get(marker)):   # held by this app already: the same thread may take it again, another thread may not
+            if h[0] != me: raise FileBusy(SAY_IN_FLIGHT)
+            h[1] += 1; return marker
         for _ in (0, 1):
             try:
                 if not os.path.isdir(LOCK_DIR): os.mkdir(LOCK_DIR)
@@ -1459,13 +1510,13 @@ def lock_take(path, what):
                 continue
             except OSError: return None
             with os.fdopen(fd, "w") as fh: json.dump(dict(app=LOCK_APP, what=what, path=path, since=time.time()), fh)
-            _LOCKS[marker] = 1; return marker
+            _LOCKS[marker] = [me, 1]; return marker
     raise FileBusy("Another app took this file at the same moment, so nothing was changed; try again in a minute")
 def lock_drop(marker):
     if not marker: return
     with _LOCKS_GUARD:
-        n = _LOCKS.get(marker, 0) - 1
-        if n > 0: _LOCKS[marker] = n; return
+        h = _LOCKS.get(marker)
+        if h and h[1] > 1: h[1] -= 1; return
         _LOCKS.pop(marker, None)
         try: os.remove(marker)
         except OSError: pass
@@ -1487,6 +1538,23 @@ def hold_target(path, now):
     return os.path.join(HOLDING_DIR, time.strftime("%Y-%m-%d", time.localtime(now)), os.path.normpath(path).lstrip(os.sep))
 def under_roots(path):
     n = os.path.normpath(path); return any(n.startswith(os.path.normpath(r) + os.sep) for r in SCAN_ROOTS) and not n.startswith(os.path.normpath(HOLDING_DIR) + os.sep)
+SAY_LINKED = "a folder on the way to that file is now a link to another place, so nothing was moved; scan again and look at the row once more"
+def plain_way(path, top=None):
+    """Is this name still what it says once every link is followed? True only when the path lies below `top` (default: the scanned folder that
+    holds it) and, resolved, is that same name below the resolved top: no folder on the way, and not the name itself, is a symbolic link, so
+    the disk call that follows touches nothing outside the scanned folders or the holding bin. Asked right before each move, link and delete,
+    as client_file() does for a torrent's other files; the scan never follows a link, but a folder can be swapped for one afterwards."""
+    if not isinstance(path, str) or not path: return False
+    if top is None: top = max((r for r in (x.rstrip("/") for x in SCAN_ROOTS) if r and path.startswith(r + "/")), key=len, default=None)
+    top = (top or "").rstrip("/")
+    if not top or not path.startswith(top + "/"): return False
+    try: return os.path.realpath(path) == os.path.join(os.path.realpath(top), os.path.relpath(path, top))
+    except (OSError, ValueError): return False
+def held_top(orig, held):
+    """The holding bin a held file went into, read off its own record (HOLDING_DIR may have been set to another folder since): held is
+    <bin>/<day>/<the file's full old path>."""
+    tail = os.sep + os.path.normpath(orig).lstrip(os.sep)
+    return os.path.dirname(held[:-len(tail)]) if held.endswith(tail) and os.path.dirname(held[:-len(tail)]) not in ("", os.sep) else os.path.normpath(HOLDING_DIR)
 def hold_file(c, path, kind, why, now=None, link_to=None):
     """Move one file into the holding bin after checking it is still the file the scan judged. Returns (code, obj). Nothing is ever deleted here.
     Refused while Auditarr is changing the same file. link_to (a relink): the library file takes the file's name in the same step."""
@@ -1494,11 +1562,11 @@ def hold_file(c, path, kind, why, now=None, link_to=None):
     if (no := skip_refusal(path, link_to)): return 409, {"error": no}   # #38: by name, before the lock looks at the disk (#30)
     f = c.execute("SELECT path FROM file WHERE path=?", (path,)).fetchone()   # the lock looks at the disk too, so it only ever gets a path the scan recorded (CodeQL #13)
     if not f: return 409, {"error": "the last scan has no record of that file, so nothing was moved; scan again and look at the row once more"}
-    path = f["path"]
-    try: tok = lock_take(path, "moving it to the holding bin")
-    except FileBusy as e: return 409, {"error": str(e)}
+    path = f["path"]; mine = tok = None
+    try: mine = flight_take([path]); tok = lock_take(path, "moving it to the holding bin")
+    except FileBusy as e: flight_drop(mine); return 409, {"error": str(e)}
     try: return _hold_file(c, path, kind, why, now, link_to)
-    finally: lock_drop(tok)
+    finally: lock_drop(tok); flight_drop(mine)
 MOVING = set()   # #47: held rows whose move this process is making right now; reconcile_holding never settles them under its feet
 def relink_tmp(orig, hid): return os.path.join(os.path.dirname(orig), f".dedupearr-relink-{hid}.tmp")   # the library's spare name, beside the download, for one step
 def _hold_file(c, path, kind, why, now=None, link_to=None):
@@ -1507,6 +1575,7 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
     f = c.execute("SELECT path, dev, ino, size FROM file WHERE path=?", (path,)).fetchone()   # only a file the scan itself recorded, and from here on the recorded path (CodeQL #3-#8)
     if not f: return 409, {"error": "the last scan has no record of that file, so nothing was moved; scan again and look at the row once more"}
     path = f["path"]
+    if not plain_way(path) or (link_to and not plain_way(link_to)): return 409, {"error": SAY_LINKED}   # a folder swapped for a link since the scan: the file behind it is not the scan's
     try: st = os.lstat(path)
     except FileNotFoundError: return 409, {"error": "the file is no longer there; the next scan drops the row"}
     if not stat_regular(st): return 400, {"error": "that is not a plain file, so it is left alone"}
@@ -1514,18 +1583,22 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
     if SKIP_DIRS and st.st_nlink > c.execute("SELECT COUNT(*) FROM file WHERE dev=? AND ino=?", (st.st_dev, st.st_ino)).fetchone()[0] and st.st_dev in skip_devs():
         return 409, {"error": SAY_SKIP_HIDDEN}   # #38: a name the scan cannot see, perhaps in a skipped folder: what is true now, not last night
     dest = hold_target(path, now)
+    if not plain_way(dest, HOLDING_DIR): return 409, {"error": "a folder inside the holding bin is a link to another place, so nothing was moved; remove that link and try again"}   # before any folder is made there
     if os.path.lexists(dest): return 409, {"error": "the holding bin already holds a file at that place; nothing was moved"}
     try:
         lt = os.lstat(link_to) if link_to else None
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         if os.stat(os.path.dirname(dest)).st_dev != st.st_dev: return 409, {"error": "the holding bin is on another disk than the file, so moving would mean copying; nothing was moved. Set HOLDING_DIR inside the same share."}
+        if not (plain_way(path) and plain_way(dest, HOLDING_DIR) and (not link_to or plain_way(link_to))): return 409, {"error": SAY_LINKED}   # once more, right before the move
     except OSError as e:
         if e.errno in (30, 13, 1): return 409, {"error": READ_ONLY_NOTE}   # EROFS, EACCES, EPERM
         return 500, {"error": f"the move failed, nothing was changed: {e.strerror or e}"}
     # #47: the record is written before the file moves, marked 'moving'. A process that dies, or a database that is busy, between the move and
     # its record can then never leave a file in the bin that nothing records (no Put back, never deleted): reconcile_holding finishes or undoes the step
-    row = {"orig": path, "held": dest, "dev": st.st_dev, "ino": st.st_ino, "link_ino": lt.st_ino if lt else None, "kind": kind}
+    row = {"orig": path, "held": dest, "dev": st.st_dev, "ino": st.st_ino, "link_ino": lt.st_ino if lt else None, "kind": kind, "made": set()}   # made: the steps on the disk this call itself took
     try:
+        if c.execute("SELECT 1 FROM held WHERE held=? AND restored IS NULL AND purged IS NULL AND (state IS NULL OR state='moving')", (dest,)).fetchone():   # another move, done or under way, owns that place in the bin
+            return 409, {"error": "the holding bin already holds a file at that place; nothing was moved"}
         row["id"] = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,state,link_ino) VALUES(?,?,?,?,?,?,?,?,'moving',?)", (path, dest, st.st_size, st.st_dev, st.st_ino, now, kind, why[:300], row["link_ino"])).lastrowid
         MOVING.add(row["id"]); c.commit()   # marked as ours before anyone else can see the record, so a scan beside this never settles a move under way
     except sqlite3.Error as e: MOVING.discard(row.get("id")); _rollback(c); return 503, {"error": f"the database is busy ({e}), so nothing was moved; try again in a minute"}
@@ -1533,8 +1606,8 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
     try:
         try:
             if link_to:   # link-then-rename (#47): the copy first gets a second name in the bin, then the library file takes the download's name in one step, so the name is never missing
-                os.link(path, dest); os.link(link_to, relink_tmp(path, hid)); os.rename(relink_tmp(path, hid), path)
-            else: os.rename(path, dest)
+                os.link(path, dest); row["made"].add("dest"); os.link(link_to, relink_tmp(path, hid)); os.rename(relink_tmp(path, hid), path)
+            else: os.rename(path, dest); row["made"].add("dest")
         except OSError as e:
             res = _settle(c, row, finish=False)   # put back the half that happened: the file stays at its place, no extra name left in the bin
             if link_to: return 500, {"error": ("The two files sit on different disks of the pool, and one file cannot have a name on two disks." if e.errno == 18 else f"The hardlink could not be made ({e.strerror or e}).") + (" The copy is back in its place; nothing was changed." if res == "undone" else " Part of it could not be put back; it is written on the About tab.")}
@@ -1562,11 +1635,17 @@ def _settle(c, r, finish=True):
         except OSError: return None
         return x.st_ino if stat_regular(x) and x.st_dev == r["dev"] else None
     orig, dest, copy, link = r["orig"], r["held"], r["ino"], r["link_ino"]; tmp = relink_tmp(orig, r["id"])
+    if not (plain_way(orig) and plain_way(dest, held_top(orig, dest))):   # one of the two places is reached through a link now: nothing there is touched, the record stays
+        note_error(f"holding bin: a move cut short was left alone for {orig}: a folder on the way to it or to its place in the bin is a link to another place"); return "lost"
     done = ("UPDATE held SET state=NULL, note=? WHERE id=?", ("a move cut short (a restart or a busy database) was finished afterwards", r["id"])); gone = ("DELETE FROM held WHERE id=?", (r["id"],))
+    made = r.get("made")   # None: a record found after a restart, with only the disk and the other records to go by
+    try: other = c.execute("SELECT 1 FROM held WHERE held=? AND id!=? AND restored IS NULL AND purged IS NULL AND (state IS NULL OR (state='moving' AND id<?))", (dest, r["id"], r["id"])).fetchone()
+    except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not look up who owns a place in the bin ({e}); the next start looks again"); return "lost"
     try:
         if link and ino(tmp) == link: os.remove(tmp)   # the library's spare name a relink made and had not used
         at_o, at_d = ino(orig), ino(dest)
-        if at_d == copy and at_o == copy: os.remove(dest); res, sql = "undone", gone   # a second name of a file that never left its place
+        if (made is not None and "dest" not in made) or other: res, sql = "undone", gone   # the name in the bin is another move's, not this one's: this move never happened, so there is nothing of its own to undo
+        elif at_d == copy and at_o == copy: os.remove(dest); res, sql = "undone", gone   # a second name of a file that never left its place
         elif at_d == copy and at_o is None:
             if finish and not link: res, sql = "done", done   # moved: only the record was missing
             else: os.rename(dest, orig); res, sql = "undone", gone   # back to its old name; a download name is never left missing
@@ -1598,17 +1677,20 @@ def reconcile_holding(c):
 def restore_held(c, hid):
     """Put a held file back where it was. Refuses when its old place is taken or the file in the bin is not the one that went in,
     or while Auditarr is changing the file that sits at its old place (after a relink that is the library file)."""
-    r = c.execute("SELECT orig FROM held WHERE id=?", (hid,)).fetchone()
-    try: tok = lock_take(r["orig"], "putting a file back from the holding bin") if r else None
-    except FileBusy as e: return 409, {"error": str(e)}
+    r = c.execute("SELECT orig FROM held WHERE id=?", (hid,)).fetchone(); mine = tok = None
+    try: mine = flight_take([r["orig"]]) if r else None; tok = lock_take(r["orig"], "putting a file back from the holding bin") if r else None
+    except FileBusy as e: flight_drop(mine); return 409, {"error": str(e)}
     try: return _restore_held(c, hid)
-    finally: lock_drop(tok)
+    finally: lock_drop(tok); flight_drop(mine)
 def _restore_held(c, hid):
     r = c.execute("SELECT * FROM held WHERE id=?", (hid,)).fetchone()
     if not r: return 404, {"error": "nothing like that in the holding bin"}
     if r["restored"]: return 409, {"error": "already put back"}
     if r["purged"]: return 409, {"error": f"its {HOLD_DAYS} days ran out and it was deleted; it cannot come back"}
     if r["state"]: return 409, {"error": "its move into the holding bin was cut short and is settled on the next scan; nothing was moved"}   # #47
+    if not any(r["orig"].startswith(x.rstrip("/") + "/") for x in SCAN_ROOTS if x.rstrip("/")): return 409, {"error": "its old place is outside the folders Dedupearr scans now, so it was not put back; nothing was moved"}
+    if not plain_way(r["orig"]): return 409, {"error": "a folder on the way to its old place is now a link to another place, so it was not put back; nothing was moved"}
+    if not plain_way(r["held"], held_top(r["orig"], r["held"])): return 409, {"error": "a folder inside the holding bin is a link to another place, so the file was left where it is; nothing was moved"}
     try: st = os.lstat(r["held"])
     except FileNotFoundError: return 409, {"error": "the file is no longer in the holding bin (someone moved it by hand)"}
     if (st.st_ino, st.st_size) != (r["ino"], r["size"]): return 409, {"error": "the file in the holding bin is not the one that went in, so it is left alone"}
@@ -1633,6 +1715,7 @@ def purge_holding(c, now=None, everything=False):
     everything=True is 'Delete all now' on the Actions tab: every file in the bin goes at once, its days left or not."""
     now = now or time.time(); n = b = 0; reconcile_holding(c)
     for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL AND at < ?", (now + 1 if everything else now - HOLD_DAYS * 86400,)).fetchall():
+        if not plain_way(r["held"], held_top(r["orig"], r["held"])): c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: a folder inside the holding bin is a link to another place", r["id"])); continue
         try: st = os.lstat(r["held"])
         except FileNotFoundError: c.execute("UPDATE held SET purged=?, note=? WHERE id=?", (now, "already gone from the bin", r["id"])); continue
         if (st.st_ino, st.st_size) != (r["ino"], r["size"]): c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: not the file that went in", r["id"])); continue
@@ -1777,6 +1860,20 @@ def client_file(p):
     if not isinstance(p, str) or os.path.normpath(p) != p: return None
     r = next((r for r in (x.rstrip("/") for x in SCAN_ROOTS) if r and p.startswith(r + "/")), None)
     return p if r and os.path.realpath(p) == os.path.join(os.path.realpath(r), os.path.relpath(p, r)) else None
+SAY_TWIN_CHANGED = "the library file changed since the last scan, so nothing was changed; scan again and look at the row once more"
+def twin_changed(c, v):
+    """A row that may go because the library has this title (a second copy, another release, a leftover): is the library file it was judged
+    against still there, and still the file the scan saw (same disk, same file number, size and modified time, a plain file, reached through no
+    link)? '' when it is, else the sentence that refuses the fix: without that file the download may be the only copy left.
+    A leftover whose library file was already gone when it was judged (the arr replaced it since) was judged against no file, so nothing is compared."""
+    twin = v.get("twin")
+    if not twin or v.get("code") not in PACK_HOLD: return ""
+    f = c.execute("SELECT path, dev, ino, size, mtime FROM file WHERE path=?", (twin,)).fetchone()
+    if not f: return "" if v.get("code") == "LEFTOVER" else SAY_TWIN_CHANGED
+    if not plain_way(f["path"]): return SAY_TWIN_CHANGED
+    try: st = os.lstat(f["path"])
+    except OSError: return SAY_TWIN_CHANGED
+    return "" if stat_regular(st) and (st.st_dev, st.st_ino, st.st_size, st.st_mtime) == (f["dev"], f["ino"], f["size"], f["mtime"]) else SAY_TWIN_CHANGED
 def remove_fix(c, v, steps, now=None, fresh=None):
     """P3.2: a leftover or second copy whose seeding is done. The file goes to the holding bin first; then the client is told to forget the
     torrent (never its files); if the client refuses, the file goes straight back. Returns (code, obj)."""
@@ -1804,6 +1901,7 @@ def remove_fix(c, v, steps, now=None, fresh=None):
         torrent = cur
         if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)
     mag = torrent_magnet(torrent, cfg) if torrent else magnet_link(ci) if ci and not is_usenet(ci) else None   # #24: asked while the torrent is still there; one already gone: the scan's record of it
+    if (err := twin_changed(c, v)): return 409, {"error": err[0].upper() + err[1:]}   # right before the file moves: the library copy this row was judged against must still be that file
     code, obj = hold_file(c, path, "remove", why, now)
     if code != 200: return code, obj
     if torrent:
@@ -1819,6 +1917,7 @@ def remove_fix(c, v, steps, now=None, fresh=None):
     return 200, obj
 # ---------------------------------------------------------------------------------------------------------------- relink (P3.3)
 FIXING = {"path": None, "since": 0, "done": 0, "total": 0, "last": None}   # one long fix at a time; the page shows its progress and its result
+FIX_GUARD = threading.Lock()   # FIXING is looked at and set in one step, so two presses at the same moment never both start a long fix
 def same_bytes(a, b, tick=None):
     """True when the two files hold exactly the same bytes. Read side by side, so it stops at the first difference and trusts no stored checksum."""
     with open(a, "rb", buffering=0) as fa, open(b, "rb", buffering=0) as fb:
@@ -1832,13 +1931,15 @@ def relink_fix(c, v, steps, now=None, tick=None, fresh=None):
     file at its name (the client keeps seeding the same bytes), check the two names are one file. Any failure puts the copy back. Returns (code, obj).
     Both files stay locked for the whole fix, so Auditarr never rewrites the library file while it is being compared and linked."""
     if (no := skip_refusal(v["path"], v.get("twin"))): return 409, {"error": no}   # #38: before either file is locked
-    toks = []
+    toks = []; mine = None
     try:
+        mine = flight_take([v["path"]])
         for p in (v["path"], v.get("twin") or ""): toks.append(lock_take(p, "making two copies one file"))
         return _relink_fix(c, v, steps, now, tick, fresh)
     except FileBusy as e: return 409, {"error": str(e)}
     finally:
         for t in toks: lock_drop(t)
+        flight_drop(mine)
 def _relink_fix(c, v, steps, now=None, tick=None, fresh=None):
     path, twin = v["path"], v.get("twin") or ""; ci = _j(v, "client")
     if ci and not ci.get("finished"): return 409, {"error": "the client is still downloading this file, so nothing was changed"}
@@ -1849,6 +1950,7 @@ def _relink_fix(c, v, steps, now=None, tick=None, fresh=None):
     if path not in rows or twin not in rows or rows[twin]["kind"] != "library": return 409, {"error": "the last scan has no record of both files, so nothing was changed; scan again and look at the row once more"}
     path, twin = rows[path]["path"], rows[twin]["path"]
     def look():
+        if not (plain_way(path) and plain_way(twin)): return None, "a folder on the way to one of the two files is now a link to another place, so nothing was changed; scan again and look at the row once more"
         try: a, b = os.lstat(path), os.lstat(twin)
         except FileNotFoundError: return None, "one of the two files is no longer there; the next scan drops the row"
         if not (stat_regular(a) and stat_regular(b)): return None, "one of the two is not a plain file, so both are left alone"
@@ -1897,13 +1999,21 @@ def remove_pack(c, v, torrent, paths, why, now=None, cfg=None):
     if unknown: return 409, {"error": f"this torrent holds {len(unknown)} large file(s) the last scan has no verdict for, so nothing was changed; scan again and look at the row once more"}
     hold, stay, why_not = pack_plan(list(rows.values()), {r["path"] for r in c.execute("SELECT path FROM ignored")})
     if why_not: return 409, {"error": "Nothing was changed: " + why_not + "."}
+    try: mine = flight_take(hold)   # every file of the torrent, or none: a press on another file of it waits its turn
+    except FileBusy as e: return 409, {"error": str(e)}
+    try: return _remove_pack(c, v, torrent, rows, hold, stay, why, now, cfg)
+    finally: flight_drop(mine)
+def _remove_pack(c, v, torrent, rows, hold, stay, why, now=None, cfg=None):
     held = []
     def back(msg, code):
         ok = all(restore_held(c, h)[0] == 200 for h in reversed(held))
         record_action(c, "on", "remove", v["path"], why, msg + ("; every file was put back" if ok else "; some files wait in the holding bin, Put back returns them"))
         return code, {"error": msg[0].upper() + msg[1:] + ". " + ("Every file is back in its place; nothing was changed." if ok else "Some files wait in the holding bin; Put back (Actions tab) returns them.")}
     freed = 0; mag = torrent_magnet(torrent, cfg)   # #24: asked before anything moves, while the torrent is still in its client
+    if (n := sum(1 for p in hold if twin_changed(c, rows[p]))):   # before the first file moves: every library file the torrent's files were judged against
+        return 409, {"error": f"For {n} file{'s' if n != 1 else ''} of the torrent '{torrent['name']}', {SAY_TWIN_CHANGED}"}
     for p in hold:
+        if (err := twin_changed(c, rows[p])): return back(f"for one file of the torrent, {err.split(';')[0].replace(', so nothing was changed', '')}", 409)   # and once more right before each one
         code, obj = hold_file(c, p, "remove", f"{rows[p]['code']}: part of the torrent '{torrent['name']}', removed as a whole", now)
         if code != 200: return back(f"one file of the torrent could not be moved ({obj.get('error', '')})", code)
         held.append(obj["held_id"]); freed += obj["frees"]
@@ -1933,11 +2043,19 @@ def ui_fix(c, path, background=False, fresh=None):
             steps = [steps[0], f"Move all {len(hold)} files of this torrent that the library does not need into the holding bin under {HOLDING_DIR} ({human(frees)}; nothing is deleted)."] + ([f"Leave the {stay} file{'s' if stay != 1 else ''} that {'are' if stay != 1 else 'is'} linked to the library where {'they are' if stay != 1 else 'it is'}; {'they cost' if stay != 1 else 'it costs'} no space."] if stay else []) + [steps[-1].replace("Keep it", "Keep them").replace("delete it", "delete them")]
     if FIX_MODE == "off": return 403, {"error": "fixes are switched off (FIX_MODE=off); the plan is still shown on the row"}
     if FIX_MODE == "on" and kind == "relink" and background:
-        FIXING.update(path=path, since=time.time(), done=0, total=v.get("size") or 0); threading.Thread(target=relink_job, args=(v, steps), daemon=True).start()
+        with FIX_GUARD:
+            if FIXING["path"]: return 409, {"error": "another fix is still comparing two big files; try again when it is done"}
+            with _FLIGHT_GUARD:
+                if path in IN_FLIGHT: return 409, {"error": SAY_IN_FLIGHT}
+            FIXING.update(path=path, since=time.time(), done=0, total=v.get("size") or 0)
+        threading.Thread(target=relink_job, args=(v, steps), daemon=True).start()
         return 202, {"ok": True, "dry_run": False, "started": True, "kind": kind, "steps": steps, "note": "Comparing both files byte for byte first; a big file takes a few minutes. The row shows the progress and the result."}
     if FIX_MODE == "on" and kind in LIVE_KINDS:
-        code, obj = (relink_fix(c, v, steps, fresh=fresh) if kind == "relink" else remove_fix(c, v, steps, fresh=fresh) if kind == "remove" else orphan_fix(c, v, steps, fresh) if kind == "bin"
-                     else hold_file(c, path, kind, f"{v['code']}: " + " | ".join(steps)))
+        try: mine = flight_take([path])   # one press at a time per file, from before the clients are asked until the file has moved
+        except FileBusy as e: return 409, {"error": str(e)}
+        try: code, obj = (relink_fix(c, v, steps, fresh=fresh) if kind == "relink" else remove_fix(c, v, steps, fresh=fresh) if kind == "remove" else orphan_fix(c, v, steps, fresh) if kind == "bin"
+                          else hold_file(c, path, kind, f"{v['code']}: " + " | ".join(steps)))
+        finally: flight_drop(mine)
         if code != 200: record_action(c, "on", kind, path, " | ".join(steps), "refused: " + obj.get("error", ""))
         return code, dict(obj, kind=kind, steps=steps)
     later = FIX_MODE == "on" and kind not in LIVE_KINDS
@@ -2334,9 +2452,9 @@ SETTABLE = {   # name -> (group, kind, default, label, hint)
     "LIBRARY_DIRS": ("rules", "dirs", "", "Library folders", "Only when their names do not say so: folders inside the scanned folders, separated by commas."),
     "DOWNLOAD_DIRS": ("rules", "dirs", "", "Download folders", "Only when their names do not say so: folders inside the scanned folders, separated by commas."),
     "RECYCLE_DIRS": ("rules", "dirs", "", "Recycle-bin folders", "Only when their names do not say so: folders inside the scanned folders, separated by commas."),
-    "LIBRARY_HINTS": ("rules", "words", _HINT_DEFAULTS["LIBRARY_HINTS"], "Folder names that mean library", "A folder with one of these names, anywhere in the path, is library. Separated by commas."),
+    "LIBRARY_HINTS": ("rules", "words", _HINT_DEFAULTS["LIBRARY_HINTS"], "Folder names that mean library", "A folder with one of these names is library. The folder names are read from the top down and the first one on any of the three lists decides. Separated by commas."),
     "DOWNLOAD_HINTS": ("rules", "words", _HINT_DEFAULTS["DOWNLOAD_HINTS"], "Folder names that mean downloads", "Separated by commas."),
-    "RECYCLE_HINTS": ("rules", "words", _HINT_DEFAULTS["RECYCLE_HINTS"], "Folder names that mean a recycle bin", "These win over the two lists above. Separated by commas."),
+    "RECYCLE_HINTS": ("rules", "words", _HINT_DEFAULTS["RECYCLE_HINTS"], "Folder names that mean a recycle bin", "A name that starts with a dot or a sign (.trash, #recycle) wins wherever it is; a plain word like trash counts from the top down, like the two lists above. Nothing below an arr's root folder or a library folder you named is ever a recycle bin by name. Separated by commas."),
     "SKIP_DIRS": ("rules", "skipdirs", "", "Folders the scan skips", "Full paths, separated by commas, such as /data/media/home-videos. Nothing inside them is scanned, judged or fixed. For a folder you keep out of Plex on purpose; Skip this folder on a row adds one."),
 }
 CONN_GROUPS = {"Sonarr": ["SONARR_URL", "SONARR_APIKEY"], "Radarr": ["RADARR_URL", "RADARR_APIKEY"], "Whisparr": ["WHISPARR_URL", "WHISPARR_APIKEY"], "Sportarr": ["SPORTARR_URL", "SPORTARR_APIKEY"],
