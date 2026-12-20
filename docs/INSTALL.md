@@ -15,6 +15,8 @@ If your library and your downloads live on two different shares, hardlinks betwe
 3. Apply, then open the Web UI (port 3092). The first scan starts on its own; 15,000 files take under a minute.
 4. Read the sentence at the top of **Files**: it says how big your library is and how much is wasted.
 
+On a user share (`/mnt/user/...`) a library file can sit on an array disk while its download is still on the cache pool. Dedupearr asks the share which pool or disk holds a file (read-only, no extra mount or setting), names both disks on such a row and offers no fix there. The **Setup** tab says whether your share answers.
+
 If Dedupearr calls a folder **Unsorted folder**, it could not tell from the name whether it is library, downloads or a recycle bin. Add the folder to `LIBRARY_DIRS`, `DOWNLOAD_DIRS` or `RECYCLE_DIRS` (comma-separated, container paths such as `/data/films`) and it is judged on the next scan.
 
 ## Docker compose (any Linux / NAS)

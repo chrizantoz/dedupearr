@@ -16,14 +16,20 @@ def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if co
 def pair(n):
     return (fake_disk.blob(os.path.join(DATA, "torrents", "tv", f"Show.{n}.S01E01.1080p-GRP.mkv"), 2, f"show-{n}"),
             fake_disk.blob(os.path.join(DATA, "media", "tv", f"Show {n}", "Season 01", f"Show {n} - S01E01.mkv"), 2, f"show-{n}"))
-SAME, SAME_L = pair("Same"); APART, APART_L = pair("Apart"); UNK, UNK_L = pair("Unknown"); LATE, LATE_L = pair("Late")
-WHERE = {SAME: "cache", SAME_L: "cache", APART: "cache", APART_L: "disk1", UNK: "cache", LATE: "disk2", LATE_L: "disk2"}   # UNK_L: the share does not say
+SAME, SAME_L = pair("Same"); APART, APART_L = pair("Apart"); UNK, UNK_L = pair("Unknown"); LATE, LATE_L = pair("Late"); ARR, ARR_L = pair("Array")
+WHERE = {SAME: "cache", SAME_L: "cache", APART: "cache", APART_L: "disk1", UNK: "cache", LATE: "disk2", LATE_L: "disk2", ARR: "disk2", ARR_L: "disk1"}   # UNK_L: the share does not say
 asked = []
 def location(p): asked.append(p); return WHERE.get(p)
 SHFS = [{"point": "/", "root": "/", "fs": "overlay"}, {"point": DATA, "root": "/data", "fs": "fuse.shfs"}]
 PLAIN = [{"point": "/", "root": "/", "fs": "overlay"}, {"point": DATA, "root": "/data", "fs": "ext4"}]
 fake_disk.planted_times(d); real_location = d._location; d._location = location; c = d.db()
 def rows(): return {i["path"]: i for i in d.state(c)["items"]}
+def setup(mounts, answer=None):
+    """The Setup tab's lines about Unraid (#14). answer: what the share says for a file this test did not place (None: it does not say)."""
+    d._location = lambda p: (asked.append(p), WHERE.get(p, answer))[1]
+    try: m = d.mount_test(c, mounts)
+    finally: d._location = location
+    return m, [x for x in m["lines"] if "Unraid" in x["text"]]
 def inodes(): return {p: os.lstat(p).st_ino for p in (SAME, SAME_L, APART, APART_L, UNK, UNK_L, LATE, LATE_L)}
 
 # ---- not Unraid: the share is never asked and every pair is a relink, as before
@@ -31,6 +37,8 @@ d._mounts = lambda: PLAIN; d.scan(now=now); by = rows()
 check("not Unraid: the disk is never asked where a file sits", not asked, asked[:3])
 check("not Unraid: all four identical pairs are offered as one file, as before", all(by[p]["code"] == "DUPLICATE_COPY" and by[p]["fix_kind"] == "relink" and not by[p]["apart"] for p in (SAME, APART, UNK, LATE)), [(by[p]["code"], by[p]["fix_kind"]) for p in (SAME, APART, UNK, LATE)])
 plain_before = by[APART]["plain"]
+m_plain, un = setup(PLAIN, "cache")
+check("not Unraid: the Setup tab says nothing about Unraid and asks the disk nothing", not un and not asked and "Unraid" not in m_plain["lead"], (un, asked[:3]))
 
 # ---- an Unraid user share
 d._mounts = lambda: SHFS; d.scan(now=now); by = rows(); a = by[APART]
@@ -45,6 +53,18 @@ before = inodes(); code, obj = d.ui_fix(c, APART)
 check("Unraid, cache and array: asking for the fix anyway is refused with the same words and changes nothing", code == 400 and "two disks" in obj["error"] and inodes() == before and not c.execute("SELECT COUNT(*) FROM held").fetchone()[0], (code, obj))
 kind, steps, _ = d.plan_fix(dict(c.execute("SELECT * FROM verdict WHERE path=?", (APART,)).fetchone()))
 check("Unraid, cache and array: there is no plan, only the reason", kind is None and "two disks" in steps[0] and steps[0].endswith("."), (kind, steps))
+z = by[ARR]["plain"]
+check("Unraid, two array disks: no fix, and the sentence does not promise the mover will bring them together", by[ARR]["apart"] == {"here": "disk2", "twin": "disk1"} and not by[ARR]["fixable"] and by[ARR]["wait"] == "On two disks"
+      and "Both are array disks" in z and "does not move files from one array disk to another" in z and "usually after the mover" not in z and "next scan" in z and z.endswith(".") and DATA not in z and ".mkv" not in z, z)
+check("Unraid, cache and array: the sentence still says the mover usually brings them together", "usually after the mover has run" in s and "Both are array disks" not in s, s)
+m, un = setup(SHFS, "cache")
+check("Setup tab on Unraid: one line says the share names the disk, which ones it saw, and that 2 pairs sit on two disks", len(un) == 1 and un[0]["level"] == "ok" and "tells Dedupearr which pool or disk holds each file" in un[0]["text"] and "cache" in un[0]["text"]
+      and "Right now 2 pairs stored twice sit on two disks." in un[0]["text"] and "offers no fix" in un[0]["text"] and un[0]["text"].endswith(".") and DATA not in un[0]["text"], un)
+check("Setup tab on Unraid: the answer to 'can they be one file' is the same as without the line", m["ok"] == m_plain["ok"] and m["lead"] == m_plain["lead"] and [x for x in m["lines"] if x not in un] == m_plain["lines"], (m, m_plain))
+before = inodes(); WHERE_, WHERE = WHERE, {}; m0, un0 = setup(SHFS); WHERE = WHERE_
+check("Setup tab on Unraid, the share does not say the disk: a warning says so in words, and the answer itself does not change", len(un0) == 1 and un0[0]["level"] == "warn" and "does not tell Dedupearr which pool or disk holds a file" in un0[0]["text"]
+      and "puts the copy back" in un0[0]["text"] and un0[0]["text"].endswith(".") and m0["ok"] == m_plain["ok"] and m0["lead"] == m_plain["lead"], un0)
+check("Setup tab on Unraid: looking changes no file", inodes() == before)
 c2 = d.db(); n = [r[1] for r in c2.execute("PRAGMA table_info(verdict)")]; check("the database of an older version gets the new column on start", "apart" in n, n)
 
 # ---- a fix acts on what is true now: the pair was on one disk at the scan, the mover took one file to another disk since
@@ -57,6 +77,10 @@ WHERE[APART] = "disk1"; d.scan(now=now); by = rows()
 check("after the mover put both on one disk, the next scan offers the relink again", by[APART]["fix_kind"] == "relink" and not by[APART]["apart"] and by[APART]["plain"] == plain_before, by[APART])
 code, obj = d.ui_fix(c, SAME)
 check("Unraid, both on one disk: the relink runs and the two names are one file", code == 200 and os.lstat(SAME).st_ino == os.lstat(SAME_L).st_ino, (code, obj))
+WHERE[ARR] = "disk1"; d.scan(now=now); _, un = setup(SHFS, "cache")
+check("Setup tab on Unraid: one pair left on two disks is counted as one", len(un) == 1 and "Right now 1 pair stored twice sits on two disks." in un[0]["text"], un)
+WHERE[LATE] = "disk2"; d.scan(now=now); by = rows(); _, un = setup(SHFS, "cache")
+check("Setup tab on Unraid: with every pair on one disk it says none sits on two disks", len(un) == 1 and un[0]["level"] == "ok" and "No pair stored twice sits on two disks right now." in un[0]["text"] and not any(i["apart"] for i in by.values()), un)
 xa = {"v": b"disk12\x00"}
 def getxattr(p, name): return xa["v"] if name == "system.LOCATION" else b""
 d.os.getxattr = getxattr; ok = real_location(SAME) == "disk12"; xa["v"] = b"../a name\nwith <odd> bytes"; ok = ok and real_location(SAME) is None
