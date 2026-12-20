@@ -1351,9 +1351,29 @@ def apart_of(path, twin, mounts=None):
     """P4.2: {"here", "twin"} when both files are known to sit on two different disks of one Unraid user share, where no hardlink can join them; else None."""
     a = pool_of(path, mounts) if twin else None; b = pool_of(twin, mounts) if a else None
     return {"here": a, "twin": b} if a and b and a != b else None
+def _array_disk(name): return bool(re.fullmatch(r"disk\d+", str(name or "")))
 def apart_sentence(ap):
-    return (f"On your Unraid share the library file is on {ap.get('twin') or 'one disk'} and this download on {ap.get('here') or 'another'}, and one file cannot have a name on two disks, so no fix is offered. "
-            "When both are on the same disk (usually after the mover has run), the next scan offers to make them one file.")
+    said = f"On your Unraid share the library file is on {ap.get('twin') or 'one disk'} and this download on {ap.get('here') or 'another'}, and one file cannot have a name on two disks, so no fix is offered. "
+    if _array_disk(ap.get("here")) and _array_disk(ap.get("twin")):   # #14: the mover empties a pool onto the array; it never brings two array disks together
+        return said + "Both are array disks, and the mover does not move files from one array disk to another, so the two stay apart until one of them is moved to the other's disk on the server. The next scan after that offers to make them one file."
+    return said + "When both are on the same disk (usually after the mover has run), the next scan offers to make them one file."
+def unraid_lines(c, rows, mounts):
+    """P4.2 (#14), read-only, for the Setup tab: on an Unraid user share, does the share say which pool or disk holds a file, and how many
+    stored-twice pairs sit on two disks right now. A few scanned files are asked; on any other filesystem nothing is asked and nothing is said."""
+    asked = 0; names = set(); left = {"library": 12, "download": 12}
+    for r in rows:
+        if not left.get(r["kind"]): continue
+        m = _mount_of(r["path"], mounts)
+        if not m or m["fs"].split(".")[-1] != "shfs": continue
+        left[r["kind"]] -= 1; asked += 1
+        if (loc := pool_of(r["path"], mounts)): names.add(loc)
+    if not asked: return []
+    if not names:
+        return [{"level": "warn", "text": "This is an Unraid user share, but here it does not tell Dedupearr which pool or disk holds a file, so a library file and a download on two different disks look like any other pair. "
+                 "Making such a pair one file does not work, and Dedupearr then puts the copy back in its place."}]
+    n = c.execute("SELECT COUNT(*) FROM verdict WHERE code='DUPLICATE_COPY' AND apart IS NOT NULL").fetchone()[0]
+    return [{"level": "ok", "text": f"This is an Unraid user share, and it tells Dedupearr which pool or disk holds each file (seen here: {', '.join(sorted(names)[:4])}). A library file and a download on two different disks cannot be one file; their row says so and offers no fix. "
+             + (f"Right now {n} pair{'s' if n != 1 else ''} stored twice sit{'' if n != 1 else 's'} on two disks." if n else "No pair stored twice sits on two disks right now.")}]
 def split_sentence(sp):
     """#49: a pair Dedupearr merged into one file that is two files again (a disk balancer, or a mover that copies instead of moving)."""
     when = f"{datetime.datetime.fromtimestamp(sp['at']):%Y-%m-%d}" if isinstance(sp, dict) and isinstance(sp.get("at"), (int, float)) else "an earlier day"
@@ -2800,6 +2820,7 @@ def mount_test(c, mounts=None):
             lead = (f"Your library ({', '.join(lm)}) and your downloads ({', '.join(dm)}) are two separate mounts here, so they can never be one file, and Make them one file cannot work."
                     if not set(lm) & set(dm) else "Your library and your downloads are on two different disks or shares, so a hardlink cannot join them.")
             lines.append({"level": "warn", "text": f"The one-line change: mount the folder on your server that holds both once, for example -v /mnt/user/data:{cp if cp != '/' else '/data'}, instead of one -v line for each, and point Dedupearr's scanned folders at the folders inside it."})
+    lines += unraid_lines(c, rows, mounts)   # P4.2: says something on an Unraid user share only
     lay = LAYOUT
     if not lay:
         try: lay = json.loads(kv_get(c, "arr_layout") or "{}")
