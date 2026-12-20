@@ -16,8 +16,8 @@ jobs:
         run: python tests/same_python.py && python -m py_compile dedupearr.py tests/*.py && pip install -q pyflakes ruff && python -m pyflakes dedupearr.py tests/*.py && ruff check dedupearr.py tests
       - name: "backend: plain language, verdicts on the fake disk, API contract (records the UI fixtures)"
         run: python tests/plain_language.py && python tests/docs.py && python tests/verdicts.py && python tests/api.py && python tests/sandbox_mode.py && python tests/clients.py && python tests/fixes.py && python tests/digest.py && python tests/auditarr_link.py && python tests/auth.py && python tests/settings.py && python tests/scan_order.py && python tests/plex.py && python tests/skip_folders.py && python tests/hidden_folders.py && python tests/disk_paths.py && python tests/unraid.py && python tests/arr_match.py
-      - name: "update script: promote the staged image, rollback, the new-kind gate (D10, D11)"
-        run: python tests/deploy_promote.py && python tests/deploy_rollback.py && python tests/deploy_gate.py
+      - name: "update script: promote the staged image, rollback, the new-kind gate (D10, D11), a fresh production scan to compare with (#80)"
+        run: python tests/deploy_promote.py && python tests/deploy_rollback.py && python tests/deploy_gate.py && python tests/deploy_fresh.py
       - name: "robustness: random disks, chaos, performance budget, one mutant a day"
         run: python tests/fuzz_disk.py 25 ${{ github.run_number }} && python tests/fuzz_clients.py 12 ${{ github.run_number }} && python tests/chaos.py && python tests/perf_budget.py && python tests/mutation_check.py anchors && python tests/mutation_check.py
       - uses: actions/setup-node@v7

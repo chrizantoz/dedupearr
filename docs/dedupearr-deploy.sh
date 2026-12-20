@@ -29,7 +29,11 @@ DIGEST_KEY_FILE=${DIGEST_KEY_FILE:-} # a file holding the DIGEST_KEY that lets A
 PAGE_BOT=${PAGE_BOT:-}               # optional page check run on staging as: $PAGE_BOT <staging url> <staging dir>. It holds the release when it exits
                                      # non-zero or its last line contains "failing"
 MIN_FILES=${MIN_FILES:-1}            # a staged scan that saw fewer files than this did not see the library
-SCAN_WAIT=${SCAN_WAIT:-1800}         # seconds to wait for the staged scan
+SCAN_WAIT=${SCAN_WAIT:-1800}         # seconds to wait for the staged scan (and for production's, see PROD_SCAN_MAX_AGE)
+PROD_SCAN_MAX_AGE=${PROD_SCAN_MAX_AGE:-7200}   # seconds. Staging is compared with production's last scan; when that scan is older than this, production
+                                     # is asked to scan first, so what changed in the library since then is not taken for a fault of the new
+                                     # version. Like the nightly scan, that scan also empties held files whose holding time is over. 0 = never
+                                     # ask production to scan
 STATE=${STATE:-$APPDATA/deploy.state}; LOG=${LOG:-$APPDATA/deploy.log}; LOCK=${LOCK:-/var/lock/dedupearr-deploy.lock}
 NTFY=${NTFY:-}; NTFY_TOKEN_FILE=${NTFY_TOKEN_FILE:-}   # an ntfy topic URL (and a file with its token) for phone messages; blank = the log only
 NOTIFY_UPDATED=${NOTIFY_UPDATED:-1}  # 0: a routine "updated" goes to the log only (held back and failures are always sent, and so is an update that brought a declared new kind)
@@ -41,6 +45,37 @@ notify(){ # $1 title, $2 text, $3 priority
   curl -s -m 15 -o /dev/null -H "Title: $1" -H "Priority: ${3:-default}" -H "Tags: package" ${NTFY_TOKEN_FILE:+-H "Authorization: Bearer $(cat "$NTFY_TOKEN_FILE")"} -d "$2" "$NTFY" || true; }
 api(){ # $1 container, $2 path: ask the app from inside its own container (with sign-in on, that is the one caller it lets in without a password)
   docker exec "$1" python -c 'import sys, urllib.request; print(urllib.request.urlopen("http://127.0.0.1:3092" + sys.argv[1], timeout=20).read().decode())' "$2" 2>/dev/null; }
+scan_now(){ # $1 container: ask it to scan (from inside: the one caller sign-in lets through)
+  docker exec "$1" python -c 'import urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:3092/api/scan", data=b"{}", headers={"Content-Type": "application/json"}), timeout=10)' >/dev/null 2>&1; }
+prod_scan(){ # production's scan: "on" while one runs, else "<when the last one finished, in whole seconds> <ok or failed>" (0 = never); nothing when it does not answer
+  api "$CONTAINER" /api/state | python3 -c 'import json,sys; d=json.load(sys.stdin); r=d.get("last_run") or {}; print("on" if (d.get("scanning") or {}).get("on") else "%d %s" % (float(r.get("finished") or 0), "ok" if r.get("note") == "ok" else "failed"))' 2>/dev/null; }
+fresh_prod(){ # #80: production's last scan can be most of a day old, and what changed in the library since then would look like a fault of the new
+  # version. Older than PROD_SCAN_MAX_AGE: production scans first (a scan already running is waited for). Gives up after SCAN_WAIT and compares anyway
+  local fin ok t1 age old waited=0
+  [ "$PROD_SCAN_MAX_AGE" -gt 0 ] 2>/dev/null || return 0
+  read -r fin ok <<< "$(prod_scan)"; [ -n "$fin" ] || return 0   # no production to ask: the comparison says so
+  t1=$(date +%s)
+  if [ "$fin" = on ]; then old="production was in the middle of a scan"
+  elif [ "$fin" = 0 ] || [ "$ok" != ok ]; then old="production had no finished scan"; scan_now "$CONTAINER"
+  else
+    age=$((t1 - fin)); [ "$age" -gt "$PROD_SCAN_MAX_AGE" ] || return 0
+    if [ "$age" -ge 3600 ]; then old="production's last scan was $((age / 3600)) h old"; else old="production's last scan was $((age / 60)) min old"; fi
+    scan_now "$CONTAINER"
+  fi
+  while [ "$waited" -lt "$SCAN_WAIT" ]; do   # only a scan that finished after this began counts
+    sleep 10; waited=$((waited + 10))
+    read -r fin ok <<< "$(prod_scan)"
+    [ "$fin" = on ] || [ -z "$fin" ] && continue
+    if [ "$fin" -ge "$t1" ]; then
+      if [ "$ok" != ok ]; then log "$old; its new scan failed - comparing with what it has"
+      elif [ "$old" = "production was in the middle of a scan" ]; then log "$old; waited for it"
+      else log "$old; scanned it first"; fi
+      return 0
+    fi
+    scan_now "$CONTAINER"   # not started yet (the app does not scan while a fix compares two files): ask again
+  done
+  log "$old and a new one did not finish within $SCAN_WAIT s - comparing with what it has"
+}
 envfile(){ # $1 = path, $2 = "prod" or "staging": the settings for one copy of the app, readable by root only; the caller removes it right after docker run
   ( umask 077; : > "$1" || exit 1
     if [ -n "$APP_ENV_FILE" ]; then cat "$APP_ENV_FILE" >> "$1" || exit 1; fi
@@ -87,6 +122,7 @@ stage(){ # $1 = image: runs it as $STAGING on a copy of production's database an
   if under "$APPDATA" "$S" || under "$MEDIA" "$S" || under "$S" "$MEDIA"; then   # staging's folder is emptied every time: never production's data, the media, or what holds them
     VERDICT="FAIL: STAGING_DIR ($S) is or holds production's data or the media - refusing to empty it"; log "staging $img -> $VERDICT"; return 1
   fi
+  fresh_prod
   docker rm -f "$STAGING" >/dev/null 2>&1; rm -rf "$S"; mkdir -p "$S" || { VERDICT="FAIL: cannot create $S"; log "staging $img -> $VERDICT"; return 1; }
   # a consistent copy even while production writes (sqlite's own backup), made by production's own container through the mount the app itself uses:
   # the live database is never opened from the host (on Unraid a host reader on another path to an app's database than the app's own has
@@ -104,8 +140,8 @@ stage(){ # $1 = image: runs it as $STAGING on a copy of production's database an
   # #55: the kinds a release adds on purpose are read from the label of the very image the staging container runs (asked of the container, so a tag
   # that moved meanwhile, production's image or an older build can never lend it their declaration); no label = the strict rule for every new kind
   docker image inspect "$(docker inspect "$STAGING" --format '{{.Image}}' 2>/dev/null)" --format '{{json .Config.Labels}}' > "$S/labels.json" 2>/dev/null || echo null > "$S/labels.json"
-  # a copy whose database shows a recent scan does not scan at start, so ask it to (from inside: the one caller sign-in lets through)
-  for i in 1 2 3 4 5 6; do sleep 5; docker exec "$STAGING" python -c 'import urllib.request; urllib.request.urlopen(urllib.request.Request("http://127.0.0.1:3092/api/scan", data=b"{}", headers={"Content-Type": "application/json"}), timeout=10)' >/dev/null 2>&1 && break; done
+  # a copy whose database shows a recent scan does not scan at start, so ask it to
+  for i in 1 2 3 4 5 6; do sleep 5; scan_now "$STAGING" && break; done
   while [ "$waited" -lt "$SCAN_WAIT" ]; do   # the copy carries production's last scan, so only a scan that STARTED after the copy came up counts
     sleep 10; waited=$((waited + 10))
     api "$STAGING" /api/state | python3 -c 'import sys,json; d=json.load(sys.stdin); r=d.get("last_run") or {}; sys.exit(0 if r and not (d.get("scanning") or {}).get("on") and float(r.get("started") or 0) >= float(sys.argv[1]) else 1)' "$T0" 2>/dev/null && break

@@ -1,8 +1,9 @@
-"""A fake Docker host for docs/dedupearr-deploy.sh, shared by tests/deploy_promote.py, tests/deploy_rollback.py and tests/deploy_gate.py.
+"""A fake Docker host for docs/dedupearr-deploy.sh, shared by tests/deploy_promote.py, tests/deploy_rollback.py, tests/deploy_gate.py and tests/deploy_fresh.py.
 
 The whole script runs, unchanged, with a fake `docker` and `curl` first on PATH and a test dedupearr-deploy.env (DEPLOY_ENV). The fake docker keeps
 its world in world.json: tags {name: image id}, labels {image id: labels or null}, digests {image id: registry digest}, containers {name: image id},
-and the /api/state each container answers (production's, staging's). `docker run` records which image a container runs and the settings file it
+and the /api/state each container answers (production's, staging's; prod_scan_age = how long ago production finished its scan, and
+"prod_after_scan" = what production answers once it has scanned again). `docker run` records which image a container runs and the settings file it
 was given; `docker exec ... /api/state` answers from the world. The fake curl records each phone message. Nothing here touches a real Docker.
 """
 import atexit, json, os, shutil, stat, subprocess, sys, tempfile, time
@@ -51,15 +52,25 @@ if a[0] == "run":
 if a[0] == "exec":
     name = a[1]
     if name not in W["containers"]: sys.exit(1)
-    if "api/scan" in " ".join(a): sys.exit(0)
+    if "api/scan" in " ".join(a):   # production's scan (#80) is done at once, unless the world says it never starts
+        W.setdefault("scans", []).append(name)
+        if not name.endswith("-staging") and not W.get("prod_scan_stuck"): W["prod_scanned"] = time.time(); W["states"]["prod"] = W["states"].get("prod_after_scan") or W["states"]["prod"]
+        save(); sys.exit(0)
     if ".staging-copy.db" in " ".join(a):   # production's own container copies its database for staging (never the host)
         if W.get("copy_fails"): sys.exit(1)
         open(os.path.join(D, "app", ".staging-copy.db"), "w").write("copied by " + name); sys.exit(0)
     path = a[-1]
     if path == "/api/about": print(json.dumps({"revision": W["containers"][name][7:] + "0000000"})); sys.exit(0)
     if path == "/api/state":
+        if not name.endswith("-staging") and W.get("prod_scanning"):   # a scan production started itself: on for this many answers, then done
+            W["prod_scanning"] -= 1
+            if not W["prod_scanning"]: W["prod_scanned"] = time.time(); W["states"]["prod"] = W["states"].get("prod_after_scan") or W["states"]["prod"]
+            save(); print(json.dumps(dict(W["states"]["prod"], scanning={"on": True}))); sys.exit(0)
         st = dict(W["states"]["staging" if name.endswith("-staging") else "prod"])
         if name.endswith("-staging"): st["last_run"] = dict(st.get("last_run") or {}, started=time.time() + 600)
+        elif st.get("last_run"):   # production last finished a scan prod_scan_age seconds ago (a minute, unless the world says otherwise), or just now when asked to
+            fin = W.get("prod_scanned") or time.time() - W.get("prod_scan_age", 60)
+            st["last_run"] = dict({"note": "ok"}, **dict(st["last_run"], started=fin - 30, finished=fin))
         print(json.dumps(st)); sys.exit(0)
     sys.exit(1)
 sys.exit(0)
@@ -105,7 +116,7 @@ def run(args, world=None, env=None, files=None):
     conf.update(env or {})
     open(os.path.join(d, "deploy.env"), "w").write("".join(f"{k}={v!r}\n" if " " in str(v) else f"{k}={v}\n" for k, v in conf.items()) + "sleep(){ :; }\n")
     e = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], D=d, DEPLOY_ENV=os.path.join(d, "deploy.env"))
-    for k in ("IMG_REPO", "CONTAINER", "STAGING", "APPDATA", "STAGING_DIR", "MEDIA", "STATE", "LOG", "LOCK", "NTFY", "NOTIFY_UPDATED", "PAGE_BOT", "APP_ENV_FILE", "ENV_HOOK", "DIGEST_KEY_FILE"):
+    for k in ("IMG_REPO", "CONTAINER", "STAGING", "APPDATA", "STAGING_DIR", "MEDIA", "STATE", "LOG", "LOCK", "NTFY", "NOTIFY_UPDATED", "PAGE_BOT", "PROD_SCAN_MAX_AGE", "SCAN_WAIT", "APP_ENV_FILE", "ENV_HOOK", "DIGEST_KEY_FILE"):
         if k not in conf: e.pop(k, None)
     p = subprocess.run(["bash", SCRIPT] + list(args), capture_output=True, text=True, env=e, timeout=120)
     w = json.load(open(os.path.join(d, "world.json")))
