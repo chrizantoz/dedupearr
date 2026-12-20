@@ -1,7 +1,7 @@
 """Safety gate for the fixes: what must never happen to a person's files, whatever their folders are called and whatever changes between
 the scan and the press. On the fake disk with the fake clients; nothing here touches a real file.
 Run: python tests/safety.py   Exit 1 on failure."""
-import os, sys, time, tempfile, socket, atexit, shutil, threading
+import os, sys, json, time, tempfile, socket, atexit, shutil, threading, urllib.request, urllib.error
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__))); sys.path.insert(0, ROOT); sys.path.insert(0, os.path.dirname(__file__))
 TMP = tempfile.mkdtemp(prefix="dedupearr-safe-"); DATA = os.path.join(TMP, "data")
 atexit.register(shutil.rmtree, TMP, ignore_errors=True)   # the fake disk goes when the test ends, pass or fail (#36)
@@ -27,6 +27,20 @@ fake_disk.age(P["s_pack_lib1"], old)
 world["deluge"].append({"id": "glasspack", "name": "Glass.Orchard.S01.1080p.WEB-GRP", "save_path": os.path.join(DATA, "torrents", "tv"), "files": [os.path.relpath(P[f"s_pack{n}"], os.path.join(DATA, "torrents", "tv")) for n in (1, 2)],
                         "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "tv"})
 OUT = os.path.join(TMP, "outside"); os.makedirs(OUT)   # a folder the scan never sees
+# files for the small findings of QA round 4 (LOW-1 to LOW-7); made-up titles
+for n in (1, 2, 3, 4): P[f"r_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/round-{n}/Amber.Ferry.S01E0{n}.720p.mkv", 2, f"amber-ferry-{n}", mtime=old)
+P["r_other_lib"] = fake_disk.blob(f"{DATA}/media/movies/Tin Bell (2021)/Tin.Bell.2021.1080p.WEB-ONE.mkv", 3, "tin-bell-one", mtime=old)   # another release of a library film, held by one torrent
+P["r_other_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-c/Tin.Bell.2021.1080p.BluRay.x264-TWO.mkv", 6, "tin-bell-two", mtime=old)
+P["r_two_lib"] = fake_disk.blob(f"{DATA}/media/movies/Quiet Lathe (2019)/Quiet.Lathe.2019.1080p.WEB.mkv", 9, "quiet-lathe", mtime=old)   # one film stored twice, nothing a client holds
+P["r_two_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-d/Quiet.Lathe.2019.1080p.WEB.mkv", 9, "quiet-lathe", mtime=old)
+RK = os.path.join(DATA, "torrents", "tv", "Salt.Meadow.S01.1080p.WEB-GRP"); RL = os.path.join(DATA, "media", "tv", "Salt Meadow", "Season 01")   # a second two-file season pack
+for n in (1, 2): P[f"r_pack{n}"] = fake_disk.blob(f"{RK}/Salt.Meadow.S01E0{n}.1080p.WEB-GRP.mkv", 13 + n, f"salt-meadow-{n}", mtime=old); P[f"r_pack_lib{n}"] = fake_disk.blob(f"{RL}/Salt Meadow - S01E0{n}.mkv", 13 + n, f"salt-meadow-{n}", mtime=old)
+with open(P["r_pack_lib1"], "r+b") as fh: fh.seek(100); fh.write(b"a-tag-edited-in-the-library-copy")
+fake_disk.age(P["r_pack_lib1"], old)
+world["deluge"] += [{"id": "saltpack", "name": "Salt.Meadow.S01.1080p.WEB-GRP", "save_path": os.path.join(DATA, "torrents", "tv"), "files": [os.path.relpath(P[f"r_pack{n}"], os.path.join(DATA, "torrents", "tv")) for n in (1, 2)],
+                     "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "tv"},
+                    {"id": "tinbell", "name": "Tin.Bell.2021.1080p.BluRay.x264-TWO", "save_path": os.path.join(DATA, "torrents", "misc-c"), "files": [os.path.basename(P["r_other_dl"])], "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "movies"}]
+world["plex"]["sections"][0]["items"] += [{"title": "Tin Bell (2021)", "media": [[P["r_other_lib"]]]}, {"title": "Quiet Lathe (2019)", "media": [[P["r_two_lib"]]]}]
 world["roots"]["sonarr"].append(f"{DATA}/shelf")
 world["series"] += [{"id": 801, "title": "Trash", "seriesType": "standard", "path": f"{DATA}/media/tv/Trash"}, {"id": 802, "title": "Complete", "seriesType": "standard", "path": f"{DATA}/media/tv/Complete"},
                     {"id": 803, "title": "Downloads", "seriesType": "standard", "path": f"{DATA}/shelf/Downloads"}]
@@ -198,5 +212,97 @@ os.rename(l2 + ".gone", l2); code, obj = d.ui_fix(c, P["s_pack1"])
 check("library file: with every library file as the scan saw it, the pack goes", code == 200 and obj.get("files") == 2 and world["_removed"][n_rm:] == [("glasspack", False)] and all(os.path.exists(P[f"s_pack_lib{n}"]) for n in (1, 2)), (code, obj, world["_removed"][n_rm:]))
 code, obj = d.ui_fix(c, p)
 check("library file: and so does the single download, its library file untouched", code == 200 and not os.path.exists(p) and os.lstat(tw).st_ino == st0.st_ino and len(world["_removed"]) == n_rm + 2, (code, obj))
+
+# ---------------------------------------------------------------- the small findings of QA round 4 (LOW-1, LOW-3 to LOW-7)
+it = rescan(); bin_tree = lambda: tree(d.HOLDING_DIR); held_now = lambda q: [h for h in d.holding(c)["items"] if h["orig"] == q]
+check("small: the planted rows are four old bin files, another release of a library film, a film stored twice and a pack of two", all(it[P[f"r_bin{n}"]]["code"] == "BIN_OLD" and it[P[f"r_bin{n}"]]["fixable"] for n in (1, 2, 3, 4))
+      and it[P["r_other_dl"]]["code"] == "DOWNLOAD_OTHER_RELEASE" and it[P["r_other_dl"]]["fix_kind"] == "remove" and it[P["r_two_dl"]]["code"] == "DUPLICATE_COPY" and it[P["r_two_dl"]]["fix_kind"] == "relink"
+      and it[P["r_pack1"]]["fix_kind"] == "remove" and it[P["r_pack2"]]["code"] == "DUPLICATE_COPY", {k: (it[P[k]]["code"], it[P[k]]["fix_kind"]) for k in ("r_bin1", "r_other_dl", "r_two_dl", "r_pack1", "r_pack2")})
+# LOW-1: the same file number and size, other bytes
+p = P["r_bin1"]; s0 = os.lstat(p)
+with open(p, "r+b") as fh: fh.write(b"written over in place after the scan")
+s1 = os.lstat(p); code, obj = d.ui_fix(c, p)
+check("small: a file written over in place since the scan (same file number, same size) is not moved, and the sentence says why", (s1.st_ino, s1.st_size) == (s0.st_ino, s0.st_size) and code == 409 and "written to since the last scan" in obj.get("error", "")
+      and os.path.exists(p) and not held_now(p), (code, obj))
+fake_disk.age(p, old); it = rescan(); code, obj = d.ui_fix(c, p)   # (its old date again, so the bin's own rule still calls it old)
+check("small: after the next scan the same press goes through, and Put back returns the file", code == 200 and d.restore_held(c, obj["held_id"])[0] == 200 and os.path.exists(p), (code, obj))
+# LOW-4: states of the disk with a plain cause are refused in plain words, never answered as an error with the system's own words
+it = rescan(); p = P["r_bin2"]; code, obj = d.ui_fix(c, p); hid = obj.get("held_id"); par = os.path.dirname(p)
+shutil.rmtree(par); open(par, "w").close(); code2, obj2 = d.restore_held(c, hid)   # where the file's folder was there is a file now
+check("small: Put back when the old folder is a file now is refused in plain words, and the file stays in the holding bin", code == 200 and code2 == 409 and "a file now sits where the folder of its old place was" in obj2.get("error", "")
+      and "File exists" not in obj2["error"] and "Not a directory" not in obj2["error"] and os.path.exists(obj["dest"]), (code2, obj2))
+os.remove(par); code2, obj2 = d.restore_held(c, hid)
+check("small: with that file out of the way Put back works", code2 == 200 and os.path.exists(p), (code2, obj2))
+it = rescan(); p = P["r_bin3"]; real_rename = os.rename; before = bin_tree()
+def rename_two_mounts(a, b):
+    if a == p: raise OSError(18, "Invalid cross-device link")   # what the system answers between two mounts of one disk (the same device number on both)
+    return real_rename(a, b)
+os.rename = rename_two_mounts; code, obj = d.ui_fix(c, p); os.rename = real_rename
+check("small: a holding bin on another mount of the same disk is refused in plain words, not as an error; nothing moved, nothing left in the bin, the row still on the page",
+      code == 409 and "given to Dedupearr separately" in obj.get("error", "") and "cross-device" not in obj["error"] and os.path.exists(p) and bin_tree() == before and not held_now(p) and P["r_bin3"] in items(c), (code, obj))
+p, tw = P["r_two_dl"], P["r_two_lib"]; inos = (os.lstat(p).st_ino, os.lstat(tw).st_ino); real_link = os.link; before = bin_tree()
+def link_read_only(a, b):
+    if os.path.basename(b).startswith(".dedupearr-relink-"): raise OSError(13, "Permission denied")   # the download folder cannot be written to
+    return real_link(a, b)
+os.link = link_read_only; code, obj = d.ui_fix(c, p); os.link = real_link
+check("small: making two copies one file in a download folder that cannot be written to is refused with the read-only sentence; both files as they were, nothing left in the bin",
+      code == 409 and obj.get("error") == d.READ_ONLY_NOTE and (os.lstat(p).st_ino, os.lstat(tw).st_ino) == inos and os.lstat(tw).st_nlink == 1 and bin_tree() == before and not held_now(p), (code, obj))
+# LOW-7: a move that is refused leaves no folders in the holding bin
+p = P["r_bin4"]; real_stat = os.stat; real_mk = os.makedirs; made = []; before = bin_tree(); spot = os.path.dirname(d.hold_target(p, time.time()))
+class OtherDisk:   # the same answer, on another disk
+    def __init__(self, st): self._st = st
+    st_dev = property(lambda self: self._st.st_dev + 1)
+    def __getattr__(self, k): return getattr(self._st, k)
+def mk(path, *a, **k):
+    if str(path).startswith(d.HOLDING_DIR): made.append(path)
+    return real_mk(path, *a, **k)
+def stat_whole_bin(path, *a, **k): st = real_stat(path, *a, **k); return OtherDisk(st) if str(path).startswith(d.HOLDING_DIR) else st
+def stat_new_folder(path, *a, **k): st = real_stat(path, *a, **k); return OtherDisk(st) if str(path) == spot else st
+os.makedirs = mk; os.stat = stat_whole_bin; code, obj = d.ui_fix(c, p); os.stat = real_stat
+check("small: a file on another disk than the holding bin is refused before any folder is made in the bin", code == 409 and "on another disk" in obj.get("error", "") and made == [] and bin_tree() == before and os.path.exists(p), (code, obj, made))
+os.stat = stat_new_folder; code, obj = d.ui_fix(c, p); os.stat = real_stat; os.makedirs = real_mk
+check("small: and when that only shows once the folders are made, they are taken away again", code == 409 and "on another disk" in obj.get("error", "") and made != [] and bin_tree() == before and os.path.exists(p), (code, obj, bin_tree()))
+code, obj = d.ui_fix(c, p)
+check("small: on one disk the same press goes through, and Put back returns the file", code == 200 and d.restore_held(c, obj["held_id"])[0] == 200 and os.path.exists(p), (code, obj))
+# LOW-5: a fix that was rolled back keeps its row on the page
+it = rescan(); p = P["r_other_dl"]; row0 = it[p]; n_rm = len(world["_removed"]); world["_remove_fails"] = True; code, obj = d.ui_fix(c, p); now_ = items(c)
+check("small: the client refuses the removal: the file is back in its place", code == 502 and "back in its place" in obj.get("error", "") and os.path.exists(p) and not held_now(p) and len(world["_removed"]) == n_rm, (code, obj))
+check("small: and its row is still on the page as it was, with its button, without a new scan", p in now_ and (now_[p]["code"], now_[p]["fixable"], now_[p]["fix_kind"], now_[p]["twin"]) == (row0["code"], True, "remove", row0["twin"]), now_.get(p))
+code, obj = d.ui_fix(c, P["r_pack1"]); now_ = items(c)
+check("small: the same for a pack: every file back in its place and every row still on the page", code == 502 and "Every file is back in its place" in obj.get("error", "") and all(os.path.exists(P[f"r_pack{n}"]) and P[f"r_pack{n}"] in now_ and now_[P[f"r_pack{n}"]]["fixable"] for n in (1, 2)),
+      (code, obj, [P[f"r_pack{n}"] in now_ for n in (1, 2)]))
+world.pop("_remove_fails"); code, obj = d.ui_fix(c, p); code2, obj2 = d.ui_fix(c, P["r_pack1"])
+check("small: a second press, once the client answers, goes through for both (every check ran again)", code == 200 and not os.path.exists(p) and code2 == 200 and obj2.get("files") == 2 and world["_removed"][n_rm:] == [("tinbell", False), ("saltpack", False)], (code, obj, code2, obj2, world["_removed"][n_rm:]))
+p, tw = P["r_two_dl"], P["r_two_lib"]; real_hold, real_lstat = d.hold_file, os.lstat; armed = []
+def hold_then_arm(*a, **k): r = real_hold(*a, **k); armed.append(1); return r
+def lstat_once(path, *a, **k):
+    if armed and str(path).startswith(d.HOLDING_DIR): armed.clear(); raise OSError(5, "Input/output error")   # the look that confirms both names are one file fails, once
+    return real_lstat(path, *a, **k)
+d.hold_file = hold_then_arm; os.lstat = lstat_once; code, obj = d.ui_fix(c, p); os.lstat = real_lstat; d.hold_file = real_hold; now_ = items(c)
+check("small: two copies that could not be confirmed as one file: the copy is back in its place, two files again, and the row is still on the page",
+      code == 500 and "back in its place" in obj.get("error", "") and (os.lstat(p).st_ino, os.lstat(tw).st_ino) == inos and not held_now(p) and p in now_ and now_[p]["fix_kind"] == "relink", (code, obj, p in now_))
+# LOW-6: an identical pair on two different disks is not offered "Make them one file"
+real_walk = d.walk
+def walk_two_disks(roots):
+    for path, st in real_walk(roots): yield (path, OtherDisk(st) if path == tw else st)
+d.walk = walk_two_disks; it = rescan(); d.walk = real_walk; r = it[p]; code, obj = d.ui_fix(c, p)
+check("small: a pair stored twice on two different disks is offered no fix; the row says why", r["code"] == "DUPLICATE_COPY" and not r["fixable"] and r["fix_kind"] == "" and not r["bulk"] and r["wait"] == "On two disks"
+      and "two different disks" in d.sentence(dict(c.execute("SELECT * FROM verdict WHERE path=?", (p,)).fetchone())), (r["code"], r["fixable"], r["fix_kind"], r["wait"]))
+check("small: and a press on it all the same is refused with that sentence; both files stay two files", code == 400 and "two different disks" in obj.get("error", "") and (os.lstat(p).st_ino, os.lstat(tw).st_ino) == inos, (code, obj))
+it = rescan(); code, obj = d.ui_fix(c, p)
+check("small: on one disk the pair is offered the fix again, and it works", it[p]["fix_kind"] == "relink" and code == 200 and os.lstat(p).st_ino == os.lstat(tw).st_ino, (it[p]["fix_kind"], code, obj))
+it = rescan(); p = P["r_bin3"]; was = d.scan_rows(c, p); code, obj = d.ui_fix(c, p); os.utime(obj["dest"], (now, now)); code2, obj2 = d.put_back_now(c, obj["held_id"], was)   # written to while it was in the bin
+check("small: a file that was written to while it was away comes back without its old row; the next scan judges it", code == 200 and code2 == 200 and os.path.exists(p) and p not in items(c) and p in rescan(), (code, code2, obj2))
+# LOW-3: input the page never sends is refused as such, never answered as an error of the app
+s = socket.socket(); s.bind(("127.0.0.1", 0)); port2 = s.getsockname()[1]; s.close(); web = d.serve(port2, block=False)
+def send(path, raw):
+    try: r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port2}{path}", data=raw, headers={"Content-Type": "application/json"}, method="POST"), timeout=10); return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b"{}")
+got = {n: send("/api/restore", raw) for n, raw in (("infinity", b'{"id": 1e999}'), ("a number far too large", b'{"id": 1180591620717411303424}'), ("minus one", b'{"id": -1}'), ("a word", b'{"id": "x"}'))}
+check("small: Put back with a number no record can have is answered 'which file?', not as an error", all(a[0] == 400 and "which file" in a[1].get("error", "") for a in got.values()), got)
+got = {path: send(path, raw) for path, raw in (("/api/fix", b'{"path": "\\ud800"}'), ("/api/fix_all", b'{"paths": ["\\ud800"]}'), ("/api/ignore", b'{"path": "/x/\\udfff.mkv"}'), ("/api/unignore", b'{"path": "\\ud800"}'))}
+check("small: a path holding half a character is refused as a request Dedupearr could not read, on every address that takes a path", all(a[0] == 400 and "could not read that request" in a[1].get("error", "") for a in got.values()), got)
+check("small: and a plain request still gets its plain answer", send("/api/restore", b'{"id": 999999}')[0] == 404 and send("/api/unignore", b'{"path": "/data/x.mkv"}')[0] == 200)
+web.shutdown(); web.server_close()
 
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

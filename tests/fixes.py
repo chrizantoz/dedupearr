@@ -171,7 +171,7 @@ with open(lib, "r+b") as fh: fh.seek(2 * 1024 * 1024 + 7); fh.write(keep)
 _link = os.link
 def _nolink(a, b): raise OSError(18, "Invalid cross-device link")
 os.link = _nolink; code, obj = d.ui_fix(c, dl); os.link = _link
-check("relink: when the hardlink cannot be made, the copy goes straight back and the bin stays empty of it", code == 500 and "back in its place" in obj["error"] and os.lstat(dl).st_ino == ino_dl and not any(h["orig"] == dl for h in d.holding(c)["items"]), (code, obj))
+check("relink: when the hardlink cannot be made, the copy goes straight back and the bin stays empty of it", code == 409 and "back in its place" in obj["error"] and os.lstat(dl).st_ino == ino_dl and not any(h["orig"] == dl for h in d.holding(c)["items"]), (code, obj))
 d.scan(now=now); code, obj = d.ui_fix(c, dl); held = [h for h in d.holding(c)["items"] if h["orig"] == dl]
 check("relink: both names are one file, the old copy waits in the holding bin, nothing was deleted", code == 200 and os.lstat(dl).st_ino == ino_lib and os.lstat(lib).st_nlink == 2 and len(held) == 1 and os.lstat(obj["dest"]).st_ino == ino_dl, (code, obj))
 check("relink: the client is told nothing and the note says it keeps seeding", len(world["_removed"]) == n_rm and "keeps seeding" in obj["note"] and "Put back" in obj["note"], obj.get("note"))

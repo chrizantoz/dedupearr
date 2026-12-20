@@ -2,6 +2,16 @@
 
 All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 
+## v0.8.0 — unreleased
+- Fix: a file written over in place since the last scan (the same file, the same size, other content) is no longer moved to the holding bin; the row says it was written to and asks for a new scan.
+- Fix: a request the page never sends is refused as such instead of answering with an error of the app: Put back with a number no record can have, and a path holding half a character.
+- Fix: three states of the disk with a plain cause are now refused in plain words instead of an error with the system's own words. Put back when the file's old folder is a file now; a holding bin that sits in another folder given to the container than the file (two mounts of one disk); making two copies one file in a download folder that cannot be written to. Nothing is moved in any of them.
+- Fix: when a fix is undone on the spot (the download client refused to remove the torrent, or two copies could not be confirmed as one file), the row stays on the page with its button. Before, it was gone until the next scan and a second press answered "that file is not in the last scan". Every check runs again on the second press.
+- Fix: two identical files on two different disks are no longer offered "Make them one file", which could never work there; the row says they are on two disks and their size is not counted as space that can come back right now. Before, only an Unraid share was told apart.
+- Fix: a move that is refused leaves no empty folders behind in the holding bin.
+- Fix: the staged update (`docs/dedupearr-deploy.sh`) stops with a line in the log and a phone message when `SCAN_WAIT`, `PROD_SCAN_MAX_AGE` or `MIN_FILES` is not a whole number (`30m`, `2h`). Before, such a value was skipped without a word: production was not scanned first, or no scan was waited for.
+- Tests: `tests/safety.py` covers each of these, with a mutant for each in the mutation check; `tests/deploy_fresh.py` covers the update script.
+
 ## v0.7.0 — unreleased
 - Fix (#83): a show named like a bin or a download folder (*Trash*, *Complete*, *Downloads*) inside the library is never judged as one. A folder you or an arr named decides first; a plain hint word below a library folder no longer makes a bin or a download. A download folder or plainly named bin inside a library folder now needs `DOWNLOAD_DIRS` or `RECYCLE_DIRS`.
 - Fix (#83): a fix, Put back and the purge refuse anything reached through a link or outside the scanned folders. A folder swapped for a link after the scan is noticed right before each disk call, and nothing is touched.
