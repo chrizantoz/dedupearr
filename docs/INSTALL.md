@@ -15,7 +15,11 @@ If your library and your downloads live on two different shares, hardlinks betwe
 3. Apply, then open the Web UI (port 3092). The first scan starts on its own; 15,000 files take under a minute.
 4. Read the sentence at the top of **Files**: it says how big your library is and how much is wasted.
 
+On a user share (`/mnt/user/...`) a library file can sit on an array disk while its download is still on the cache pool. Dedupearr asks the share which pool or disk holds a file (read-only, no extra mount or setting), names both disks on such a row and offers no fix there. The **Setup** tab says whether your share answers.
+
 If Dedupearr calls a folder **Unsorted folder**, it could not tell from the name whether it is library, downloads or a recycle bin. Add the folder to `LIBRARY_DIRS`, `DOWNLOAD_DIRS` or `RECYCLE_DIRS` (comma-separated, container paths such as `/data/films`) and it is judged on the next scan.
+
+Folder names are read from the top down, and the first one that says library, downloads or recycle bin decides: `/data/torrents/tv` is downloads, and a show called *Trash* in `/data/media/tv` is library. Every root folder of a connected arr is library, whatever is inside it is called. So if your download folder sits **inside** a folder with a library name (such as `/data/media/downloads`), name it in `DOWNLOAD_DIRS`; a recycle bin with a plain name inside one (such as `/data/media/trash`) goes in `RECYCLE_DIRS`. A bin whose name starts with a dot or a sign (`.recycle`, `.trash`, `#recycle`) is found without that, unless it is inside an arr's root folder.
 
 ## Docker compose (any Linux / NAS)
 

@@ -2,7 +2,16 @@
 
 All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 
-## v0.6.0 — unreleased
+## v0.7.0 — unreleased
+- Fix (#83): a show named like a bin or a download folder (*Trash*, *Complete*, *Downloads*) inside the library is never judged as one. A folder you or an arr named decides first; a plain hint word below a library folder no longer makes a bin or a download. A download folder or plainly named bin inside a library folder now needs `DOWNLOAD_DIRS` or `RECYCLE_DIRS`.
+- Fix (#83): a fix, Put back and the purge refuse anything reached through a link or outside the scanned folders. A folder swapped for a link after the scan is noticed right before each disk call, and nothing is touched.
+- Fix (#83): a second press on a file that is already being moved is refused with "already being moved", instead of both presses acting on it.
+- Fix (#83): a remove fix checks the library copy again right before it acts. If the library file changed since the last scan, nothing is removed until the next scan.
+- New (#82, refs #14): on an Unraid user share, the Setup tab says whether the share names the disk each file is on, and how many pairs stored twice sit on two disks right now.
+- Fix (#82, refs #14): a pair on two array disks no longer says "after the mover has run"; the mover never brings two array disks together. The row now says the pair stays apart until one file is moved to the other's disk.
+- Tests (#82, #83): new `tests/safety.py`; the mutation check sends each family of mutants to its own test file again (three lines left by an earlier merge overwrote each other).
+
+## v0.6.0 — 2026-12-20
 - Fix (#80): the staged update (`docs/dedupearr-deploy.sh`) compared the new version with production's last scan, which can be most of a day old; what changed in the library since then looked like a fault and held a good release back. When production's last scan is older than `PROD_SCAN_MAX_AGE` (2 hours; `0` = never), production now scans first, and the log says so. A scan already running is waited for. Like the nightly scan, that scan also empties held files whose holding time is over.
 
 ## v0.5.0 — 2026-12-18
