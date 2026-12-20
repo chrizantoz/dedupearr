@@ -1860,6 +1860,20 @@ def client_file(p):
     if not isinstance(p, str) or os.path.normpath(p) != p: return None
     r = next((r for r in (x.rstrip("/") for x in SCAN_ROOTS) if r and p.startswith(r + "/")), None)
     return p if r and os.path.realpath(p) == os.path.join(os.path.realpath(r), os.path.relpath(p, r)) else None
+SAY_TWIN_CHANGED = "the library file changed since the last scan, so nothing was changed; scan again and look at the row once more"
+def twin_changed(c, v):
+    """A row that may go because the library has this title (a second copy, another release, a leftover): is the library file it was judged
+    against still there, and still the file the scan saw (same disk, same file number, size and modified time, a plain file, reached through no
+    link)? '' when it is, else the sentence that refuses the fix: without that file the download may be the only copy left.
+    A leftover whose library file was already gone when it was judged (the arr replaced it since) was judged against no file, so nothing is compared."""
+    twin = v.get("twin")
+    if not twin or v.get("code") not in PACK_HOLD: return ""
+    f = c.execute("SELECT path, dev, ino, size, mtime FROM file WHERE path=?", (twin,)).fetchone()
+    if not f: return "" if v.get("code") == "LEFTOVER" else SAY_TWIN_CHANGED
+    if not plain_way(f["path"]): return SAY_TWIN_CHANGED
+    try: st = os.lstat(f["path"])
+    except OSError: return SAY_TWIN_CHANGED
+    return "" if stat_regular(st) and (st.st_dev, st.st_ino, st.st_size, st.st_mtime) == (f["dev"], f["ino"], f["size"], f["mtime"]) else SAY_TWIN_CHANGED
 def remove_fix(c, v, steps, now=None, fresh=None):
     """P3.2: a leftover or second copy whose seeding is done. The file goes to the holding bin first; then the client is told to forget the
     torrent (never its files); if the client refuses, the file goes straight back. Returns (code, obj)."""
@@ -1887,6 +1901,7 @@ def remove_fix(c, v, steps, now=None, fresh=None):
         torrent = cur
         if others: return remove_pack(c, v, torrent, [path] + others, why, now, cfg)
     mag = torrent_magnet(torrent, cfg) if torrent else magnet_link(ci) if ci and not is_usenet(ci) else None   # #24: asked while the torrent is still there; one already gone: the scan's record of it
+    if (err := twin_changed(c, v)): return 409, {"error": err[0].upper() + err[1:]}   # right before the file moves: the library copy this row was judged against must still be that file
     code, obj = hold_file(c, path, "remove", why, now)
     if code != 200: return code, obj
     if torrent:
@@ -1995,7 +2010,10 @@ def _remove_pack(c, v, torrent, rows, hold, stay, why, now=None, cfg=None):
         record_action(c, "on", "remove", v["path"], why, msg + ("; every file was put back" if ok else "; some files wait in the holding bin, Put back returns them"))
         return code, {"error": msg[0].upper() + msg[1:] + ". " + ("Every file is back in its place; nothing was changed." if ok else "Some files wait in the holding bin; Put back (Actions tab) returns them.")}
     freed = 0; mag = torrent_magnet(torrent, cfg)   # #24: asked before anything moves, while the torrent is still in its client
+    if (n := sum(1 for p in hold if twin_changed(c, rows[p]))):   # before the first file moves: every library file the torrent's files were judged against
+        return 409, {"error": f"For {n} file{'s' if n != 1 else ''} of the torrent '{torrent['name']}', {SAY_TWIN_CHANGED}"}
     for p in hold:
+        if (err := twin_changed(c, rows[p])): return back(f"for one file of the torrent, {err.split(';')[0].replace(', so nothing was changed', '')}", 409)   # and once more right before each one
         code, obj = hold_file(c, p, "remove", f"{rows[p]['code']}: part of the torrent '{torrent['name']}', removed as a whole", now)
         if code != 200: return back(f"one file of the torrent could not be moved ({obj.get('error', '')})", code)
         held.append(obj["held_id"]); freed += obj["frees"]

@@ -20,6 +20,12 @@ P["s_orphan"] = fake_disk.blob(f"{DATA}/torrents/misc-a/Lantern.Hollow.2021.1080
 for n in (1, 2, 3, 4): P[f"s_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/set-{n}/Paper.Harbour.S01E0{n}.720p.mkv", 2, f"paper-harbour-{n}", mtime=old)
 P["s_dup_lib"] = fake_disk.blob(f"{DATA}/media/movies/Copper Kettle (2020)/Copper.Kettle.2020.1080p.WEB.mkv", 8, "copper-kettle", mtime=old)
 P["s_dup_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-b/Copper.Kettle.2020.1080p.WEB.mkv", 8, "copper-kettle", mtime=old)
+PK = os.path.join(DATA, "torrents", "tv", "Glass.Orchard.S01.1080p.WEB-GRP"); PL = os.path.join(DATA, "media", "tv", "Glass Orchard", "Season 01")   # a two-file season pack, both files also in the library
+for n in (1, 2): P[f"s_pack{n}"] = fake_disk.blob(f"{PK}/Glass.Orchard.S01E0{n}.1080p.WEB-GRP.mkv", 11 + n, f"glass-orchard-{n}", mtime=old); P[f"s_pack_lib{n}"] = fake_disk.blob(f"{PL}/Glass Orchard - S01E0{n}.mkv", 11 + n, f"glass-orchard-{n}", mtime=old)
+with open(P["s_pack_lib1"], "r+b") as fh: fh.seek(100); fh.write(b"a-tag-edited-in-the-library-copy")   # E01: the library copy had its header edited, so the row's fix is "remove", which takes the whole torrent
+fake_disk.age(P["s_pack_lib1"], old)
+world["deluge"].append({"id": "glasspack", "name": "Glass.Orchard.S01.1080p.WEB-GRP", "save_path": os.path.join(DATA, "torrents", "tv"), "files": [os.path.relpath(P[f"s_pack{n}"], os.path.join(DATA, "torrents", "tv")) for n in (1, 2)],
+                        "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "tv"})
 OUT = os.path.join(TMP, "outside"); os.makedirs(OUT)   # a folder the scan never sees
 world["roots"]["sonarr"].append(f"{DATA}/shelf")
 world["series"] += [{"id": 801, "title": "Trash", "seriesType": "standard", "path": f"{DATA}/media/tv/Trash"}, {"id": 802, "title": "Complete", "seriesType": "standard", "path": f"{DATA}/media/tv/Complete"},
@@ -167,5 +173,30 @@ for _ in range(100):
     if not d.FIXING["path"]: break
     time.sleep(0.05)
 check("two presses: two presses at the same moment start one long fix, and the other is told to wait", codes == [202, 409] and n_started == 1, (codes, n_started, ans))
+
+# ---------------------------------------------------------------- the library file a removal was judged against (QA round 4, MEDIUM-2)
+it = rescan(); p, tw = P["other_dl"], P["other_lib"]; world.setdefault("_removed", []); n_rm = len(world["_removed"]); st0 = os.lstat(tw)
+def refused(code, obj, *files): return code == 409 and "the library file changed since the last scan" in obj.get("error", "").lower() and all(os.path.exists(f) for f in files) and len(world["_removed"]) == n_rm and not d.holding(c)["items"]
+check("library file: the planted rows are another release of a library film, removable, and a pack of two copies (one with an edited header)", it[p]["code"] == "DOWNLOAD_OTHER_RELEASE" and it[p]["twin"] == tw and it[p]["fixable"] and it[p]["fix_kind"] == "remove"
+      and it[P["s_pack1"]]["code"] == "DUPLICATE_HEADER" and it[P["s_pack2"]]["code"] == "DUPLICATE_COPY" and it[P["s_pack1"]]["fix_kind"] == "remove", (it[p]["code"], it[p]["fixable"], it[P["s_pack1"]]["code"], it[P["s_pack2"]]["code"], it[P["s_pack1"]].get("fix_kind")))
+os.rename(tw, tw + ".gone"); code, obj = d.ui_fix(c, p)
+check("library file: gone since the scan: the download is not removed, the client is told nothing, and the sentence says why", refused(code, obj, p), (code, obj, world["_removed"][n_rm:]))
+os.rename(tw + ".gone", tw); os.utime(tw, ns=(st0.st_atime_ns, st0.st_mtime_ns + 5_000_000_000)); code, obj = d.ui_fix(c, p)
+check("library file: written to since the scan (same size, a later date): refused the same way", refused(code, obj, p), (code, obj))
+os.utime(tw, ns=(st0.st_atime_ns, st0.st_mtime_ns)); shutil.copy2(tw, tw + ".new"); os.rename(tw, tw + ".old"); os.rename(tw + ".new", tw); code, obj = d.ui_fix(c, p)
+check("library file: replaced by another file of the same size and date: refused the same way", refused(code, obj, p), (code, obj))
+os.remove(tw); os.rename(tw + ".old", tw)
+hv = dict(c.execute("SELECT * FROM verdict WHERE path=?", (P["hdr_dl"],)).fetchone()); h0 = os.lstat(P["hdr_lib"]); os.utime(P["hdr_lib"], ns=(h0.st_atime_ns, h0.st_mtime_ns + 5_000_000_000)); said = d.twin_changed(c, hv)
+os.utime(P["hdr_lib"], ns=(h0.st_atime_ns, h0.st_mtime_ns))
+check("library file: a copy whose header differs is checked against its library file the same way", hv["code"] == "DUPLICATE_HEADER" and "the library file changed since the last scan" in said and d.twin_changed(c, hv) == "", (hv["code"], said))
+check("library file: a leftover whose library file was already gone when it was judged is compared with nothing", d.twin_changed(c, {"code": "LEFTOVER", "twin": f"{DATA}/media/tv/Gone/gone.mkv"}) == ""
+      and d.twin_changed(c, {"code": "DOWNLOAD_OTHER_RELEASE", "twin": f"{DATA}/media/tv/Gone/gone.mkv"}) != "")
+l2 = P["s_pack_lib2"]; os.rename(l2, l2 + ".gone"); n_held = c.execute("SELECT COUNT(*) FROM held").fetchone()[0]; code, obj = d.ui_fix(c, P["s_pack1"])
+check("library file: a pack is not removed when the library file of one of its files is gone, and none of its files moves even for a moment",
+      refused(code, obj, P["s_pack1"], P["s_pack2"]) and c.execute("SELECT COUNT(*) FROM held").fetchone()[0] == n_held, (code, obj))
+os.rename(l2 + ".gone", l2); code, obj = d.ui_fix(c, P["s_pack1"])
+check("library file: with every library file as the scan saw it, the pack goes", code == 200 and obj.get("files") == 2 and world["_removed"][n_rm:] == [("glasspack", False)] and all(os.path.exists(P[f"s_pack_lib{n}"]) for n in (1, 2)), (code, obj, world["_removed"][n_rm:]))
+code, obj = d.ui_fix(c, p)
+check("library file: and so does the single download, its library file untouched", code == 200 and not os.path.exists(p) and os.lstat(tw).st_ino == st0.st_ino and len(world["_removed"]) == n_rm + 2, (code, obj))
 
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)
