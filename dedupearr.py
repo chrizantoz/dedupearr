@@ -1734,7 +1734,8 @@ def _lost_again(c, r):
         if at_d:
             if c.execute("SELECT 1 FROM held WHERE held=? AND id!=? AND restored IS NULL AND purged IS NULL AND (state IS NULL OR state='moving')", (dest, r["id"])).fetchone(): return keep("other")
             same_disk = at_d.st_dev == r["dev"]   # on another disk number the file number of a relink's library file means nothing any more: Put back then never replaces what sits at the old place
-            c.execute("UPDATE held SET state=NULL, dev=?, ino=?, link_ino=?, note=? WHERE id=? AND state='lost'", (at_d.st_dev, at_d.st_ino, r["link_ino"] if same_disk else None, "a move cut short was found again in the holding bin by its size and date", r["id"]))
+            # its days in the bin count from now: while it was 'lost' nobody could see it or put it back, so the wait a person is promised starts when it is back on the page
+            c.execute("UPDATE held SET state=NULL, dev=?, ino=?, link_ino=?, note=?, at=? WHERE id=? AND state='lost'", (at_d.st_dev, at_d.st_ino, r["link_ino"] if same_disk else None, "a move cut short was found again in the holding bin by its size and date", max(r["at"] or 0, time.time()), r["id"]))
             if at_o is None: c.execute("DELETE FROM verdict WHERE path=?", (orig,)); c.execute("DELETE FROM file WHERE path=?", (orig,))
             c.commit(); return "done", ""
         if at_o and at_d is None:

@@ -152,6 +152,7 @@ MUTANTS = [   # (name, exact text in dedupearr.py, replacement that silently bre
     ("safety: small: a pair on two different disks is offered as one file (LOW-6)", 'and da != db_:   # two disks anywhere', 'and False:   # two disks anywhere'),
     ("safety: small: a refused move leaves its folders in the holding bin (LOW-7)", 'def no(code, msg): tidy_holding(spot); return code, {"error": msg}', 'def no(code, msg): return code, {"error": msg}'),
     ("safety: small: folders are made in a holding bin on another disk before the disk is asked (LOW-7)", 'if os.stat(top).st_dev != st.st_dev: return 409, {"error": SAY_BIN_OTHER_DISK}', 'if False: return 409, {"error": SAY_BIN_OTHER_DISK}'),
+    ("safety: lost: a file found again after its days ran out is deleted at once (LOW-2)", 'max(r["at"] or 0, time.time()), r["id"]))', 'r["at"], r["id"]))'),
     ("safety: lost: a row marked lost is never looked at again (LOW-2)", "for r in c.execute(\"SELECT * FROM held WHERE state='lost' AND restored IS NULL AND purged IS NULL\").fetchall():   # QA", "for r in []:   # QA"),
     ("safety: lost: any file at the held place is taken as the held file, whatever its size and date (LOW-2)", 'if not stat_regular(x) or (x.st_size, x.st_mtime) != (r["size"], r["mtime"]): return False', 'if not stat_regular(x): return False'),
     ("safety: lost: on the recorded disk the file number is no longer asked for (LOW-2)", 'if x.st_dev == r["dev"] and x.st_ino != r["ino"]: return False', 'if False: return False'),

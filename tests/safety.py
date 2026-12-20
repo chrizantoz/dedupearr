@@ -301,9 +301,11 @@ def cut_short(k, dev=1, ino=7):
     code, obj = d.ui_fix(c, P[k]); c.execute("UPDATE held SET state='moving', dev=dev+?, ino=ino+? WHERE id=?", (dev, ino, obj["held_id"])); c.commit(); return obj["held_id"], obj["dest"]
 def row(i): r = c.execute("SELECT * FROM held WHERE id=?", (i,)).fetchone(); return dict(r) if r else None
 def said(q): return [h["text"] for h in d.about(c)["health"] if h["level"] == "warn" and "Its old place" in h["text"] and q in h["text"]]
-p = P["l_bin1"]; hid, dest = cut_short("l_bin1"); at0 = row(hid)["at"]; out = d.reconcile_holding(c); r = row(hid)
-check("lost: after a restart on a disk whose number changed, the file in the bin with the recorded size and date is the held file again", out == {"done": 1} and r["state"] is None and r["at"] == at0 and r["ino"] == os.lstat(dest).st_ino
+p = P["l_bin1"]; hid, dest = cut_short("l_bin1"); at0 = time.time() - 400 * 86400; c.execute("UPDATE held SET at=? WHERE id=?", (at0, hid)); c.commit(); out = d.reconcile_holding(c); r = row(hid)
+check("lost: after a restart on a disk whose number changed, the file in the bin with the recorded size and date is the held file again", out == {"done": 1} and r["state"] is None and r["at"] >= time.time() - 60 and r["at"] > at0 and r["ino"] == os.lstat(dest).st_ino
       and r["dev"] == os.lstat(dest).st_dev and len(held_now(p)) == 1 and not said(p), (out, r, said(p)))
+gone_ = d.purge_holding(c)
+check("lost: a file found again after 400 days is not deleted at once; its days in the bin count from the day it is back on the page", os.path.isfile(dest) and row(hid)["purged"] is None, (gone_, dict(row(hid))))
 check("lost: and Put back returns it to its old place", d.restore_held(c, hid)[0] == 200 and os.path.exists(p) and not os.path.exists(dest), row(hid))
 p = P["l_bin2"]; hid, dest = cut_short("l_bin2"); os.utime(dest, (now, now)); out = d.reconcile_holding(c); r = row(hid); txt = said(p)   # the file in the bin has another date than the record
 check("lost: a file in the bin with another date than the record is not taken as the held file; the row stays, and nothing is moved", out == {"lost": 1} and r["state"] == "lost" and os.path.exists(dest) and not os.path.exists(p) and not held_now(p), (out, r))
