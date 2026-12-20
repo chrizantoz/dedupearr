@@ -29,6 +29,7 @@ world["deluge"].append({"id": "glasspack", "name": "Glass.Orchard.S01.1080p.WEB-
 OUT = os.path.join(TMP, "outside"); os.makedirs(OUT)   # a folder the scan never sees
 # files for the small findings of QA round 4 (LOW-1 to LOW-7); made-up titles
 for n in (1, 2, 3, 4): P[f"r_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/round-{n}/Amber.Ferry.S01E0{n}.720p.mkv", 2, f"amber-ferry-{n}", mtime=old)
+for n in (1, 2, 3, 4, 5, 6): P[f"l_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/lost-{n}/Moss.Signal.S01E0{n}.720p.mkv", 2, f"moss-signal-{n}", mtime=old)   # LOW-2: one per way a move cut short can be found again
 P["r_other_lib"] = fake_disk.blob(f"{DATA}/media/movies/Tin Bell (2021)/Tin.Bell.2021.1080p.WEB-ONE.mkv", 3, "tin-bell-one", mtime=old)   # another release of a library film, held by one torrent
 P["r_other_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-c/Tin.Bell.2021.1080p.BluRay.x264-TWO.mkv", 6, "tin-bell-two", mtime=old)
 P["r_two_lib"] = fake_disk.blob(f"{DATA}/media/movies/Quiet Lathe (2019)/Quiet.Lathe.2019.1080p.WEB.mkv", 9, "quiet-lathe", mtime=old)   # one film stored twice, nothing a client holds
@@ -293,6 +294,37 @@ it = rescan(); code, obj = d.ui_fix(c, p)
 check("small: on one disk the pair is offered the fix again, and it works", it[p]["fix_kind"] == "relink" and code == 200 and os.lstat(p).st_ino == os.lstat(tw).st_ino, (it[p]["fix_kind"], code, obj))
 it = rescan(); p = P["r_bin3"]; was = d.scan_rows(c, p); code, obj = d.ui_fix(c, p); os.utime(obj["dest"], (now, now)); code2, obj2 = d.put_back_now(c, obj["held_id"], was)   # written to while it was in the bin
 check("small: a file that was written to while it was away comes back without its old row; the next scan judges it", code == 200 and code2 == 200 and os.path.exists(p) and p not in items(c) and p in rescan(), (code, code2, obj2))
+# LOW-2: a move cut short, found after a restart on a disk whose number changed. The row was 'lost' for good: not in the holding bin's list, no Put back, never looked at again
+it = rescan(); moss = lambda: sorted(x for x in tree(TMP) if "Moss.Signal" in x and x.endswith(".mkv")); n_moss = len(moss())
+def cut_short(k, dev=1, ino=7):
+    """Hold one file, then leave its record as a restart finds it: still 'moving', and the disk's number (and with it the file's) is no longer the recorded one."""
+    code, obj = d.ui_fix(c, P[k]); c.execute("UPDATE held SET state='moving', dev=dev+?, ino=ino+? WHERE id=?", (dev, ino, obj["held_id"])); c.commit(); return obj["held_id"], obj["dest"]
+def row(i): r = c.execute("SELECT * FROM held WHERE id=?", (i,)).fetchone(); return dict(r) if r else None
+def said(q): return [h["text"] for h in d.about(c)["health"] if h["level"] == "warn" and "Its old place" in h["text"] and q in h["text"]]
+p = P["l_bin1"]; hid, dest = cut_short("l_bin1"); at0 = row(hid)["at"]; out = d.reconcile_holding(c); r = row(hid)
+check("lost: after a restart on a disk whose number changed, the file in the bin with the recorded size and date is the held file again", out == {"done": 1} and r["state"] is None and r["at"] == at0 and r["ino"] == os.lstat(dest).st_ino
+      and r["dev"] == os.lstat(dest).st_dev and len(held_now(p)) == 1 and not said(p), (out, r, said(p)))
+check("lost: and Put back returns it to its old place", d.restore_held(c, hid)[0] == 200 and os.path.exists(p) and not os.path.exists(dest), row(hid))
+p = P["l_bin2"]; hid, dest = cut_short("l_bin2"); os.utime(dest, (now, now)); out = d.reconcile_holding(c); r = row(hid); txt = said(p)   # the file in the bin has another date than the record
+check("lost: a file in the bin with another date than the record is not taken as the held file; the row stays, and nothing is moved", out == {"lost": 1} and r["state"] == "lost" and os.path.exists(dest) and not os.path.exists(p) and not held_now(p), (out, r))
+check("lost: it is listed on the About tab with both places and what a person can do", len(txt) == 1 and dest in txt[0] and "by hand" in txt[0] and "never deletes it" in txt[0] and txt[0].endswith("."), txt)
+code, obj = d.restore_held(c, hid); gone = d.purge_holding(c, everything=True)
+check("lost: Put back says where to look instead of 'the next scan', and emptying the holding bin leaves the file alone", code == 409 and "About tab" in obj.get("error", "") and os.path.exists(dest) and row(hid)["state"] == "lost" and row(hid)["purged"] is None, (code, obj, gone))
+os.utime(dest, (old, old)); rescan(); r = row(hid)   # the recorded date again: the next scan looks at the row once more
+check("lost: a lost row is looked at again on every scan, and found once the file matches its record", r["state"] is None and len(held_now(p)) == 1 and not said(p) and d.restore_held(c, hid)[0] == 200 and os.path.exists(p), r)
+it = rescan(); p = P["l_bin3"]; hid, dest = cut_short("l_bin3")
+with open(dest, "ab") as fh: fh.write(b"longer than the record")
+os.utime(dest, (old, old)); out = d.reconcile_holding(c); r = row(hid)   # the recorded date, another size
+check("lost: a file in the bin with another size than the record stays lost and is listed", out == {"lost": 1} and r["state"] == "lost" and os.path.exists(dest) and len(said(p)) == 1 and not held_now(p), (out, r))
+p = P["l_bin4"]; hid, dest = cut_short("l_bin4"); os.rename(dest, p); out = d.reconcile_holding(c)   # the file is at its old place, not in the bin
+check("lost: a file found at its old place never moved: the record is closed and the file stays where it is", out == {"undone": 1} and row(hid) is None and os.path.exists(p) and not os.path.exists(dest) and not said(p), (out, row(hid)))
+p = P["l_bin5"]; hid, dest = cut_short("l_bin5", ino=0); c.execute("UPDATE held SET mtime=NULL WHERE id=?", (hid,)); c.commit(); out = d.reconcile_holding(c); r = row(hid); rescan()   # the file number still fits, as on a disk that kept them
+check("lost: a record from before the size and date were written down is never taken back by itself; it stays lost and is listed", out == {"lost": 1} and r["state"] == "lost" and row(hid)["state"] == "lost" and os.path.exists(dest) and len(said(p)) == 1 and "from before" in said(p)[0], (out, r, said(p)))
+gone = d.purge_holding(c, now=time.time() + 400 * 86400); gone2 = d.purge_holding(c, everything=True)
+check("lost: its file is never deleted, not when its days would have run out and not by 'Delete all now'", os.path.exists(dest) and row(hid)["purged"] is None and row(hid)["state"] == "lost", (gone, gone2, row(hid)))
+it = rescan(); p = P["l_bin6"]; hid, dest = cut_short("l_bin6", dev=0); out = d.reconcile_holding(c); r = row(hid)   # the disk's number is the recorded one, the file number is not
+check("lost: on the recorded disk the file number must match too: the same size and date alone are not enough", out == {"lost": 1} and r["state"] == "lost" and os.path.exists(dest) and len(said(p)) == 1, (out, r))
+check("lost: nothing was deleted: every file of these checks is still on the disk, once", len(moss()) == n_moss and len(set(os.path.basename(x) for x in moss())) == n_moss, moss())
 # LOW-3: input the page never sends is refused as such, never answered as an error of the app
 s = socket.socket(); s.bind(("127.0.0.1", 0)); port2 = s.getsockname()[1]; s.close(); web = d.serve(port2, block=False)
 def send(path, raw):

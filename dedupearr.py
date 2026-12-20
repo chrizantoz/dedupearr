@@ -892,6 +892,7 @@ def db():
     if "torrent" not in hcols: c.execute("ALTER TABLE held ADD COLUMN torrent TEXT")   # D5: the torrent removed with the file, and the one client it was removed from
     if "magnet" not in hcols: c.execute("ALTER TABLE held ADD COLUMN magnet TEXT")   # #24: the magnet link of the torrent the file came from, offered by Put back (never added to a client by Dedupearr)
     if "state" not in hcols: c.execute("ALTER TABLE held ADD COLUMN state TEXT")   # #47: 'moving' while a move is under way (written before the file moves), 'lost' when a cut-short move found the file at neither place; NULL = done
+    if "mtime" not in hcols: c.execute("ALTER TABLE held ADD COLUMN mtime REAL")   # QA round 4, LOW-2: the file's modified time when it was held; with the size it is how a 'lost' row finds its file again after the disk's number changed (rows from before have none and are never taken back by themselves)
     cols = {r[1] for r in c.execute("PRAGMA table_info(verdict)")}
     for col, typ in (("client", "TEXT"), ("removable", "INTEGER"), ("category", "TEXT"), ("queue", "TEXT"), ("auditarr", "TEXT"), ("holders", "TEXT"), ("unknown", "TEXT"), ("split", "TEXT"),
                      ("skipped", "TEXT"), ("skip_dir", "TEXT"), ("apart", "TEXT")):   # holders: #44, unknown: #43, split: #49, skipped and skip_dir: #38
@@ -1635,7 +1636,7 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
     try:
         if c.execute("SELECT 1 FROM held WHERE held=? AND restored IS NULL AND purged IS NULL AND (state IS NULL OR state='moving')", (dest,)).fetchone():   # another move, done or under way, owns that place in the bin
             return 409, {"error": "the holding bin already holds a file at that place; nothing was moved"}   # that move's folders: left as they are
-        row["id"] = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,state,link_ino) VALUES(?,?,?,?,?,?,?,?,'moving',?)", (path, dest, st.st_size, st.st_dev, st.st_ino, now, kind, why[:300], row["link_ino"])).lastrowid
+        row["id"] = c.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,state,link_ino,mtime) VALUES(?,?,?,?,?,?,?,?,'moving',?,?)", (path, dest, st.st_size, st.st_dev, st.st_ino, now, kind, why[:300], row["link_ino"], st.st_mtime)).lastrowid
         MOVING.add(row["id"]); c.commit()   # marked as ours before anyone else can see the record, so a scan beside this never settles a move under way
     except sqlite3.Error as e: MOVING.discard(row.get("id")); _rollback(c); return no(503, f"the database is busy ({e}), so nothing was moved; try again in a minute")
     hid = row["id"]
@@ -1664,7 +1665,7 @@ def stat_regular(st):
 def _rollback(c):
     try: c.rollback()
     except Exception: pass
-def _settle(c, r, finish=True):
+def _settle(c, r, finish=True, say=True):
     """#47: a held row still marked 'moving'. Looks at the disk and either finishes the record (finish=True and the move is complete) or puts
     everything back the way it was: the file at its old name, no extra name left in the bin. A download name is never left missing, and the last name
     of a library file is never replaced. Returns 'done', 'undone' or 'lost'."""
@@ -1697,19 +1698,80 @@ def _settle(c, r, finish=True):
     except OSError as e: note_error(f"holding bin: a move cut short could not be settled for {orig}: {e}"); return "lost"
     try: c.execute(*sql); (c.execute("DELETE FROM verdict WHERE path=?", (orig,)), c.execute("DELETE FROM file WHERE path=?", (orig,))) if res == "done" else None; c.commit()
     except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not record how a cut-short move ended ({e}); the next start looks again")
-    if res == "lost": note_error(f"holding bin: a move cut short found {orig} at neither place; nothing was deleted")
+    if res == "lost" and say: note_error(f"holding bin: a move cut short found {orig} at neither place; nothing was deleted")
     return res
+SAY_LOST = {   # QA round 4, LOW-2: why a row marked 'lost' stays so; kept on the row and said on the About tab
+    "old": "the record is from before Dedupearr wrote down a file's size and date, so it cannot tell whether the file is the one it was moving",
+    "link": "a folder on the way to one of the two places is a link to another place",
+    "both": "the same file has a name at both places",
+    "other": "another record holds that place in the holding bin",
+    "none": "no file with the recorded size and date is at either place",
+    "read": "one of the two places could not be read"}
+def _lost_again(c, r):
+    """QA round 4, LOW-2: a held row marked 'lost' (a move cut short, and the file was at neither place by its file number, which is what a disk
+    whose number changed over a restart looks like). Looked at again on every scan. The file at the held place with the recorded size and
+    modified time is taken as the held file, and the row is a normal held row again; where the disk's number is still the recorded one, the
+    file number must match too. The same file at its old place instead: the move never happened and the record is closed. Anything else stays
+    'lost' with the reason on the row. No file is moved or deleted here. Returns ('done' | 'undone' | 'lost', reason)."""
+    orig, dest = r["orig"], r["held"]
+    def keep(why):
+        try:
+            if r["note"] != SAY_LOST[why]: c.execute("UPDATE held SET note=? WHERE id=? AND state='lost'", (SAY_LOST[why], r["id"])); c.commit()
+        except sqlite3.Error: _rollback(c)
+        return "lost", why
+    if r["mtime"] is None or r["size"] is None: return keep("old")
+    if not (plain_way(orig) and plain_way(dest, held_top(orig, dest))): return keep("link")
+    def look(p):
+        """-> the file's lstat when it is the recorded file by size, modified time and (on the recorded disk) file number; None when nothing is there; False otherwise."""
+        try: x = os.lstat(p)
+        except FileNotFoundError: return None
+        if not stat_regular(x) or (x.st_size, x.st_mtime) != (r["size"], r["mtime"]): return False
+        if x.st_dev == r["dev"] and x.st_ino != r["ino"]: return False   # the disk's number is the recorded one, so the file number has to be too
+        return x
+    try:
+        at_d, at_o = look(dest), look(orig)
+        if at_d and at_o and (at_d.st_dev, at_d.st_ino) == (at_o.st_dev, at_o.st_ino): return keep("both")
+        if at_d:
+            if c.execute("SELECT 1 FROM held WHERE held=? AND id!=? AND restored IS NULL AND purged IS NULL AND (state IS NULL OR state='moving')", (dest, r["id"])).fetchone(): return keep("other")
+            same_disk = at_d.st_dev == r["dev"]   # on another disk number the file number of a relink's library file means nothing any more: Put back then never replaces what sits at the old place
+            c.execute("UPDATE held SET state=NULL, dev=?, ino=?, link_ino=?, note=? WHERE id=? AND state='lost'", (at_d.st_dev, at_d.st_ino, r["link_ino"] if same_disk else None, "a move cut short was found again in the holding bin by its size and date", r["id"]))
+            if at_o is None: c.execute("DELETE FROM verdict WHERE path=?", (orig,)); c.execute("DELETE FROM file WHERE path=?", (orig,))
+            c.commit(); return "done", ""
+        if at_o and at_d is None:
+            c.execute("DELETE FROM held WHERE id=? AND state='lost'", (r["id"],)); c.commit(); tidy_holding(os.path.dirname(dest)); return "undone", ""   # it never moved
+        return keep("none")
+    except OSError: return keep("read")
+    except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not record what was found for a move cut short ({e}); the next scan looks again"); return "lost", "read"
+def lost_moves(c):
+    """The held rows still marked 'lost', for the About tab: each with its two places and what a person can do. Never purged, never deleted."""
+    out = []
+    for r in c.execute("SELECT * FROM held WHERE state='lost' AND restored IS NULL AND purged IS NULL ORDER BY at").fetchall():
+        why = r["note"] if r["note"] in SAY_LOST.values() else SAY_LOST["none"]
+        out.append({"id": r["id"], "orig": r["orig"], "held": r["held"], "size": r["size"], "at": r["at"],
+                    "text": f"A move into the holding bin was cut short and Dedupearr left the file alone: {why}. Its old place: {r['orig']}. Its place in the holding bin: {r['held']}. "
+                            "Look at both places. A file you find in the holding bin is yours to move back to its old place or to delete by hand; Dedupearr never deletes it, never counts its days and cannot put it back for you."})
+    return out
 def reconcile_holding(c):
     """#47: on start and before each scan, settle every move that was cut short between writing its record and marking it done."""
-    out = {}
+    out = {}; fresh = set()   # fresh: the records this call itself looked at as 'moving'
+    SAID = {"done": "the file is in the holding bin; Put back returns it", "undone": "the file is back at its old place", "lost": "the file could not be found for sure; left alone"}
     for r in c.execute("SELECT * FROM held WHERE state='moving'").fetchall():
         if r["id"] in MOVING: continue   # this process is making that move right now
         info, age = _lock_read(os.path.join(LOCK_DIR, f"{r['ino']}.lock"))
         if info is not None and info.get("app") == LOCK_APP and age <= LOCK_STALE_H * 3600: continue   # another run of this app holds the file: its move is under way (a restart sweeps these first)
         now_ = c.execute("SELECT state FROM held WHERE id=?", (r["id"],)).fetchone()
         if not now_ or now_["state"] != "moving": continue   # finished or settled since the list was read
-        res = _settle(c, dict(r)); out[res] = out.get(res, 0) + 1
-        record_action(c, "on", "settle", r["orig"], "a move into the holding bin was cut short", {"done": "the file is in the holding bin; Put back returns it", "undone": "the file is back at its old place", "lost": "the file is at neither place; left alone"}[res])
+        res = _settle(c, dict(r), say=False); fresh.add(r["id"])
+        if res != "lost": out[res] = out.get(res, 0) + 1; record_action(c, "on", "settle", r["orig"], "a move into the holding bin was cut short", SAID[res])
+    for r in c.execute("SELECT * FROM held WHERE state='lost' AND restored IS NULL AND purged IS NULL").fetchall():   # QA round 4, LOW-2: looked at again on every scan, never deleted
+        if r["id"] in MOVING: continue
+        res, why = _lost_again(c, r)
+        if res == "lost" and r["id"] not in fresh: continue   # said when it was first found; from then on it is listed on the About tab
+        out[res] = out.get(res, 0) + 1
+        if res == "lost": note_error(f"holding bin: a move cut short was left alone for {r['orig']}: {SAY_LOST[why]}; nothing was deleted, and it is listed on the About tab")
+        record_action(c, "on", "settle", r["orig"], "a move into the holding bin was cut short", SAID[res])
+    for r in c.execute("SELECT * FROM held WHERE state='moving'").fetchall():   # still 'moving' after a look: a link on the way, or a disk or database that did not answer; the next scan looks again
+        if r["id"] in fresh: out["lost"] = out.get("lost", 0) + 1; record_action(c, "on", "settle", r["orig"], "a move into the holding bin was cut short", SAID["lost"])
     if out: log("holding bin: moves cut short settled: " + ", ".join(f"{n} {k}" for k, n in out.items()))
     return out
 def restore_held(c, hid):
@@ -1725,6 +1787,7 @@ def _restore_held(c, hid):
     if not r: return 404, {"error": "nothing like that in the holding bin"}
     if r["restored"]: return 409, {"error": "already put back"}
     if r["purged"]: return 409, {"error": f"its {HOLD_DAYS} days ran out and it was deleted; it cannot come back"}
+    if r["state"] == "lost": return 409, {"error": "its move into the holding bin was cut short and Dedupearr could not find the file for sure, so nothing was moved; the About tab says where to look"}
     if r["state"]: return 409, {"error": "its move into the holding bin was cut short and is settled on the next scan; nothing was moved"}   # #47
     if not any(r["orig"].startswith(x.rstrip("/") + "/") for x in SCAN_ROOTS if x.rstrip("/")): return 409, {"error": "its old place is outside the folders Dedupearr scans now, so it was not put back; nothing was moved"}
     if not plain_way(r["orig"]): return 409, {"error": "a folder on the way to its old place is now a link to another place, so it was not put back; nothing was moved"}
@@ -2250,6 +2313,7 @@ def about(c):
     if (unk := clients_unknown()): health.append({"level": "warn", "text": "No file in the download folders is called free, and none of them is offered for a fix, until a scan hears from every download client: " + "; ".join(w for w, _ in unk) + "."})   # #43
     if (n_split := c.execute("SELECT COUNT(*) FROM verdict WHERE split IS NOT NULL AND code='DUPLICATE_COPY'").fetchone()[0]):   # #49
         health.append({"level": "warn", "text": f"{n_split} download{'s' if n_split != 1 else ''} that Dedupearr merged with the library file came apart again: something on the server copies files between disks (a disk balancer, or a mover that copies instead of moving). Merging again won't stick until that stops, so {'they are' if n_split != 1 else 'it is'} left out of 'can go right now'."})
+    for lm in lost_moves(c): health.append({"level": "warn", "text": lm["text"]})   # QA round 4, LOW-2: a file Dedupearr lost track of is always said, with both places
     au = auditarr_status()
     if au: health.append({"level": "ok", "text": f"Auditarr: {au['note']}; its trash is left alone."} if au["ok"] else {"level": "warn", "text": f"Auditarr could not be read: {au['note']}. Files it changed are explained less precisely until it answers."})
     px = plex_status()
