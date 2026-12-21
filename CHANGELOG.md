@@ -13,7 +13,7 @@ All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 - Fix: the staged update (`docs/dedupearr-deploy.sh`) stops with a line in the log and a phone message when `SCAN_WAIT`, `PROD_SCAN_MAX_AGE` or `MIN_FILES` is not a whole number (`30m`, `2h`). Before, such a value was skipped without a word: production was not scanned first, or no scan was waited for.
 - Tests: `tests/safety.py` covers each of these, with a mutant for each in the mutation check; `tests/deploy_fresh.py` covers the update script.
 
-## v0.7.0 — unreleased
+## v0.7.0 — 2026-12-21
 - Fix (#83): a show named like a bin or a download folder (*Trash*, *Complete*, *Downloads*) inside the library is never judged as one. A folder you or an arr named decides first; a plain hint word below a library folder no longer makes a bin or a download. A download folder or plainly named bin inside a library folder now needs `DOWNLOAD_DIRS` or `RECYCLE_DIRS`.
 - Fix (#83): a fix, Put back and the purge refuse anything reached through a link or outside the scanned folders. A folder swapped for a link after the scan is noticed right before each disk call, and nothing is touched.
 - Fix (#83): a second press on a file that is already being moved is refused with "already being moved", instead of both presses acting on it.
