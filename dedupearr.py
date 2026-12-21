@@ -1762,6 +1762,29 @@ def lost_moves(c):
                     "text": f"A move into the holding bin was cut short and Dedupearr left the file alone: {why}. Its old place: {r['orig']}. Its place in the holding bin: {r['held']}. "
                             "Look at both places. A file you find in the holding bin is yours to move back to its old place or to delete by hand; Dedupearr never deletes it, never counts its days and cannot put it back for you."})
     return out
+SAY_UNSURE = ("left alone: its file number in the holding bin changed while it waited, and its record is from before Dedupearr wrote down a file's date, "
+              "so Dedupearr cannot tell for sure that it is the file that went in; the About tab says what you can do")
+def held_here(c, r, st):
+    """QA round 7: is the file at a held row's place in the holding bin (st: its lstat) still the file that went in? 'same': its file number and
+    size are the recorded ones. 'moved': its file number changed while it waited (the mover taking the bin between the cache and the array, or
+    a remount, can do that) and its size and modified time are the recorded ones; the row takes the new numbers, so the next look is by file
+    number again. 'unsure': the size fits and the file number does not, on a row from before the date was written down; Put back may go on
+    (the file is at its own place in the bin), the purge never deletes it. 'other': anything else, never touched."""
+    if not stat_regular(st) or st.st_size != r["size"]: return "other"
+    if st.st_ino == r["ino"]: return "same"
+    if r["mtime"] is None: return "unsure"
+    if st.st_mtime != r["mtime"]: return "other"
+    try:   # on another disk number the file number of a relink's library file means nothing any more: Put back then never replaces what sits at the old place
+        c.execute("UPDATE held SET dev=?, ino=?, link_ino=? WHERE id=? AND ino=?", (st.st_dev, st.st_ino, r["link_ino"] if st.st_dev == r["dev"] else None, r["id"], r["ino"])); c.commit()
+    except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not write down the new file number of {r['held']} ({e}); the next look matches it again")
+    return "moved"
+def unsure_held(c):
+    """QA round 7: the held rows the purge left alone because their file could not be told for sure (held_here: 'unsure'), for the About tab."""
+    return [{"id": r["id"], "orig": r["orig"], "held": r["held"],
+             "text": "A file in the holding bin needs a look, and Dedupearr did not delete it when its days ran out: its file number changed while it waited (the mover or a remount can do that), "
+                     f"and its record is from before Dedupearr wrote down a file's date, so Dedupearr cannot tell for sure that it is the file that went in. Its place in the holding bin: {r['held']}. Its old place: {r['orig']}. "
+                     "Put back (Actions tab) still returns it while its size is the one written down; or look at it and delete it by hand."}
+            for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL AND note=? ORDER BY at", (SAY_UNSURE,)).fetchall()]
 def reconcile_holding(c):
     """#47: on start and before each scan, settle every move that was cut short between writing its record and marking it done."""
     out = {}; fresh = set()   # fresh: the records this call itself looked at as 'moving'
@@ -1805,7 +1828,9 @@ def _restore_held(c, hid):
     if not plain_way(r["held"], held_top(r["orig"], r["held"])): return 409, {"error": "a folder inside the holding bin is a link to another place, so the file was left where it is; nothing was moved"}
     try: st = os.lstat(r["held"])
     except FileNotFoundError: return 409, {"error": "the file is no longer in the holding bin (someone moved it by hand)"}
-    if (st.st_ino, st.st_size) != (r["ino"], r["size"]): return 409, {"error": "the file in the holding bin is not the one that went in, so it is left alone"}
+    match = held_here(c, r, st)   # QA round 7: the file number alone no longer decides; 'unsure' is the recorded size at the recorded place inside the bin (plain_way above)
+    if match == "other": return 409, {"error": "the file in the holding bin is not the one that went in, so it is left alone"}
+    if match != "same" and st.st_dev != r["dev"]: r = dict(r, link_ino=None)   # another disk number: a relink's library file is no longer known by its number, so what sits at the old place is never replaced (held_here wrote the same on the row)
     if os.path.lexists(r["orig"]):
         so = os.lstat(r["orig"])   # a relink left a hardlink to the library file here; it may be replaced only while the library still holds the same file under another name
         if not (r["kind"] == "relink" and r["link_ino"] and stat_regular(so) and (so.st_ino, so.st_size) == (r["link_ino"], r["size"]) and so.st_nlink >= 2):
@@ -1815,8 +1840,10 @@ def _restore_held(c, hid):
         if e.errno in (17, 20): return 409, {"error": SAY_PLACE_TAKEN}   # EEXIST, ENOTDIR: a folder on the way to its old place is a file now
         return (409, {"error": READ_ONLY_NOTE}) if e.errno in (30, 13, 1) else (500, {"error": f"putting it back failed, nothing was changed: {e.strerror or e}"})
     c.execute("UPDATE held SET restored=? WHERE id=?", (time.time(), hid)); c.execute("DELETE FROM merged WHERE held_id=?", (hid,)); c.commit(); tidy_holding(os.path.dirname(r["held"]))   # #49: undone on purpose is not 'came apart'
-    record_action(c, "on", "undo", r["orig"], f"put back from the holding bin (held {datetime.datetime.fromtimestamp(r['at']):%Y-%m-%d %H:%M})", "back in its old place; the next scan judges it again")
-    return 200, {"ok": True, "note": "Put back in its old place. The next scan judges it again.", **({"magnet": r["magnet"]} if r["magnet"] else {})}   # #24: the page still offers the link once the row has left the bin
+    unsure = ("Its file number in the holding bin had changed while it waited (the mover or a remount can do that), and its record is from before Dedupearr wrote down a file's date, "
+              "so it was known by its size and its place in the holding bin only. ") if match == "unsure" else ""
+    record_action(c, "on", "undo", r["orig"], f"put back from the holding bin (held {datetime.datetime.fromtimestamp(r['at']):%Y-%m-%d %H:%M})", "back in its old place; " + ("known by its size and its place in the holding bin only; " if unsure else "") + "the next scan judges it again")
+    return 200, {"ok": True, "note": "Put back in its old place. " + unsure + "The next scan judges it again.", **({"magnet": r["magnet"]} if r["magnet"] else {})}   # #24: the page still offers the link once the row has left the bin
 def scan_rows(c, path):
     """What the last scan wrote down about one file (its file record and its verdict), read right before a fix moves it."""
     return {t: dict(r) for t, r in (("file", c.execute("SELECT * FROM file WHERE path=?", (path,)).fetchone()), ("verdict", c.execute("SELECT * FROM verdict WHERE path=?", (path,)).fetchone())) if r}
@@ -1866,7 +1893,9 @@ def purge_holding(c, now=None, everything=False, only=None):
         if not plain_way(r["held"], held_top(r["orig"], r["held"])): c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: a folder inside the holding bin is a link to another place", r["id"])); continue
         try: st = os.lstat(r["held"])
         except FileNotFoundError: c.execute("UPDATE held SET purged=?, note=? WHERE id=?", (now, "already gone from the bin", r["id"])); continue
-        if (st.st_ino, st.st_size) != (r["ino"], r["size"]): c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: not the file that went in", r["id"])); continue
+        match = held_here(c, r, st)   # QA round 7: a file whose number changed while it waited is still matched by its size and date
+        if match == "other": c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: not the file that went in", r["id"])); continue
+        if match == "unsure": c.execute("UPDATE held SET note=? WHERE id=?", (SAY_UNSURE, r["id"])); continue   # never deleted on its size alone; said on the About tab
         try: os.remove(r["held"])
         except OSError as e: note_error(f"holding bin: could not delete {r['held']}: {e}"); continue
         c.execute("UPDATE held SET purged=? WHERE id=?", (now, r["id"])); n += 1; b += r["size"]; tidy_holding(os.path.dirname(r["held"]))
@@ -2343,6 +2372,7 @@ def about(c):
     if (n_split := c.execute("SELECT COUNT(*) FROM verdict WHERE split IS NOT NULL AND code='DUPLICATE_COPY'").fetchone()[0]):   # #49
         health.append({"level": "warn", "text": f"{n_split} download{'s' if n_split != 1 else ''} that Dedupearr merged with the library file came apart again: something on the server copies files between disks (a disk balancer, or a mover that copies instead of moving). Merging again won't stick until that stops, so {'they are' if n_split != 1 else 'it is'} left out of 'can go right now'."})
     for lm in lost_moves(c): health.append({"level": "warn", "text": lm["text"]})   # QA round 4, LOW-2: a file Dedupearr lost track of is always said, with both places
+    for uh in unsure_held(c): health.append({"level": "warn", "text": uh["text"]})   # QA round 7: a held file the purge could not tell for sure, with both places
     au = auditarr_status()
     if au: health.append({"level": "ok", "text": f"Auditarr: {au['note']}; its trash is left alone."} if au["ok"] else {"level": "warn", "text": f"Auditarr could not be read: {au['note']}. Files it changed are explained less precisely until it answers."})
     px = plex_status()

@@ -33,6 +33,8 @@ for n in (1, 2, 3, 4, 5, 6): P[f"l_bin{n}"] = fake_disk.blob(f"{DATA}/media/.tra
 for n in (1, 2, 3, 4): P[f"q_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa6-{n}/Cedar.Lamp.S01E0{n}.720p.mkv", 2, f"cedar-lamp-{n}", mtime=old)   # QA round 6: Delete all now and a move finished late
 P["q_deep"] = fake_disk.blob(f"{DATA}/media/.trash/qa6-deep/inner/Cedar.Lamp.S01E05.720p.mkv", 2, "cedar-lamp-5", mtime=old)   # LOW-2: one folder deeper, so a folder on its way in the bin can become a link
 for n in (6, 7): P[f"q_pair{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa6-pair/Cedar.Lamp.S01E0{n}.720p.mkv", 2, f"cedar-lamp-{n}", mtime=old)   # LOW-3: two files in one folder, so one place in the bin
+for n in range(1, 8): P[f"m_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa7-{n}/Birch.Wharf.S01E0{n}.720p.mkv", 2, f"birch-wharf-{n}", mtime=old)   # QA round 7: a held file whose file number changes while it waits
+for n in (1, 2): P[f"m_lib{n}"] = fake_disk.blob(f"{DATA}/media/movies/Willow Kiln {n} (2018)/Willow.Kiln.{n}.2018.1080p.WEB.mkv", 4, f"willow-kiln-{n}", mtime=old); P[f"m_dl{n}"] = fake_disk.blob(f"{DATA}/torrents/misc-k{n}/Willow.Kiln.{n}.2018.1080p.WEB.mkv", 4, f"willow-kiln-{n}", mtime=old)   # and two pairs stored twice, for a relink
 P["r_other_lib"] = fake_disk.blob(f"{DATA}/media/movies/Tin Bell (2021)/Tin.Bell.2021.1080p.WEB-ONE.mkv", 3, "tin-bell-one", mtime=old)   # another release of a library film, held by one torrent
 P["r_other_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-c/Tin.Bell.2021.1080p.BluRay.x264-TWO.mkv", 6, "tin-bell-two", mtime=old)
 P["r_two_lib"] = fake_disk.blob(f"{DATA}/media/movies/Quiet Lathe (2019)/Quiet.Lathe.2019.1080p.WEB.mkv", 9, "quiet-lathe", mtime=old)   # one film stored twice, nothing a client holds
@@ -45,6 +47,7 @@ world["deluge"] += [{"id": "saltpack", "name": "Salt.Meadow.S01.1080p.WEB-GRP", 
                      "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "tv"},
                     {"id": "tinbell", "name": "Tin.Bell.2021.1080p.BluRay.x264-TWO", "save_path": os.path.join(DATA, "torrents", "misc-c"), "files": [os.path.basename(P["r_other_dl"])], "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "movies"}]
 world["plex"]["sections"][0]["items"] += [{"title": "Tin Bell (2021)", "media": [[P["r_other_lib"]]]}, {"title": "Quiet Lathe (2019)", "media": [[P["r_two_lib"]]]}]
+world["plex"]["sections"][0]["items"] += [{"title": f"Willow Kiln {n} (2018)", "media": [[P[f"m_lib{n}"]]]} for n in (1, 2)]
 world["roots"]["sonarr"].append(f"{DATA}/shelf")
 world["series"] += [{"id": 801, "title": "Trash", "seriesType": "standard", "path": f"{DATA}/media/tv/Trash"}, {"id": 802, "title": "Complete", "seriesType": "standard", "path": f"{DATA}/media/tv/Complete"},
                     {"id": 803, "title": "Downloads", "seriesType": "standard", "path": f"{DATA}/shelf/Downloads"}]
@@ -396,5 +399,55 @@ check("round 6: a lost row found again during that press is not deleted by it: b
       and held_now(p)[0]["days_left"] >= d.HOLD_DAYS - 0.1, (r, held_now(p)))
 check("round 6: nor is a move cut short that the press itself finished", os.path.isfile(obj4["dest"]) and r4["purged"] is None and r4["state"] is None and len(held_now(P["q_bin4"])) == 1, r4)
 check("round 6: and the answer says two files came in while the bin was emptied and wait their days", obj["left"] == 0 and "2 more files came into the holding bin while it was emptied" in obj["note"] and "not deleted" in obj["note"], obj)
+
+# ---------------------------------------------------------------- QA round 7: a held file whose file number changed while it waited (the mover taking the bin between cache and array, or a remount)
+it = rescan(); MK = [f"m_bin{n}" for n in range(1, 8)]; birch = lambda: sorted(x for x in tree(TMP) if "Birch.Wharf" in x and x.endswith(".mkv"))
+check("round 7: the planted rows are old recycle-bin files and pairs stored twice, each offered its fix", all(it[P[k]]["code"] == "BIN_OLD" and it[P[k]]["fixable"] for k in MK) and all(it[P[f"m_dl{n}"]]["fix_kind"] == "relink" for n in (1, 2)),
+      ({k: it[P[k]]["code"] for k in MK}, [it[P[f"m_dl{n}"]]["fix_kind"] for n in (1, 2)]))
+def renumber(dest):
+    """The file in the bin gets a new file number with its size and dates kept, as the mover or a remount can do: a copy takes its name. -> its new lstat"""
+    shutil.copy2(dest, dest + ".mover"); os.rename(dest + ".mover", dest); return os.lstat(dest)
+def hold(k): code, obj = d.ui_fix(c, P[k]); return obj["held_id"], obj["dest"]
+def past_days(hid): c.execute("UPDATE held SET at=? WHERE id=?", (time.time() - 400 * 86400, hid)); c.commit()
+def unsure(q): return [h["text"] for h in d.about(c)["health"] if h["level"] == "warn" and "needs a look" in h["text"] and q in h["text"]]
+UNSURE = "cannot tell for sure"; OTHER = "left alone: not the file that went in"
+p = P["m_bin1"]; hid, dest = hold("m_bin1"); ino0 = os.lstat(dest).st_ino; st = renumber(dest); code, obj = d.restore_held(c, hid)
+check("round 7: a held file whose file number changed while it waited, with its recorded size and date, is put back", st.st_ino != ino0 and code == 200 and os.path.isfile(p) and not os.path.exists(dest) and os.lstat(p).st_ino == st.st_ino
+      and "its place in the holding bin only" not in obj.get("note", ""), (code, obj))
+p = P["m_bin2"]; hid, dest = hold("m_bin2"); renumber(dest); past_days(hid); gone = d.purge_holding(c); r = row(hid)
+check("round 7: and once its days are over the purge deletes it instead of leaving it in the bin for ever", not os.path.exists(dest) and not os.path.exists(p) and r["purged"] is not None, (gone, r))
+p = P["m_bin3"]; hid, dest = hold("m_bin3"); st = renumber(dest); c.execute("UPDATE held SET dev=dev+1 WHERE id=?", (hid,)); c.commit()   # a remount: another disk number too
+os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").close(); code, obj = d.restore_held(c, hid); r = row(hid)   # something new at its old place
+check("round 7: a file matched by its size and date gives its row the new disk and file number, so the next look is by number again", code == 409 and "something new" in obj.get("error", "") and (r["dev"], r["ino"]) == (st.st_dev, st.st_ino) and os.path.isfile(dest), (code, obj, r))
+os.remove(p); code, obj = d.restore_held(c, hid)
+check("round 7: with its old place free again, Put back returns it", code == 200 and os.path.isfile(p) and os.lstat(p).st_ino == st.st_ino, (code, obj))
+p = P["m_bin4"]; hid, dest = hold("m_bin4"); mt = os.lstat(dest).st_mtime_ns; renumber(dest); os.utime(dest, (now, now)); past_days(hid); code, obj = d.restore_held(c, hid); d.purge_holding(c); r = row(hid)
+check("round 7: a new file number and another date is not the held file: Put back refuses it and the purge leaves it", code == 409 and "not the one that went in" in obj.get("error", "") and os.path.isfile(dest) and r["purged"] is None and r["note"] == OTHER and not os.path.exists(p), (code, obj, r))
+with open(dest, "ab") as fh: fh.write(b"longer than the record")
+os.utime(dest, ns=(mt, mt)); code, obj = d.restore_held(c, hid); d.purge_holding(c); r = row(hid)   # the recorded date again, another size
+check("round 7: nor is a new file number with the recorded date and another size", code == 409 and "not the one that went in" in obj.get("error", "") and os.path.isfile(dest) and r["purged"] is None and r["note"] == OTHER and not os.path.exists(p), (code, obj, r))
+p = P["m_bin5"]; hid, dest = hold("m_bin5"); c.execute("UPDATE held SET mtime=NULL WHERE id=?", (hid,)); c.commit(); st = renumber(dest); past_days(hid)   # a record from before the date was written down
+gone = d.purge_holding(c); gone2 = d.purge_holding(c, everything=True, only={hid}); r = row(hid); txt = unsure(p)
+check("round 7: on a record from before the date was written down, a new file number is never deleted on the size alone: not when its days are over, not by Delete all now",
+      os.path.isfile(dest) and r["purged"] is None and UNSURE in (r["note"] or "") and r["ino"] != st.st_ino and any(h["id"] == hid and UNSURE in h["note"] for h in d.holding(c)["items"]), (gone, gone2, r))
+check("round 7: it is listed on the About tab as needing a look, with both places and what a person can do", len(txt) == 1 and dest in txt[0] and "Its old place: " + p in txt[0] and "Put back" in txt[0] and "by hand" in txt[0] and txt[0].endswith("."), txt)
+code, obj = d.restore_held(c, hid)
+check("round 7: Put back still returns it, says it was known by its size and its place in the holding bin only, and the About line goes", code == 200 and os.path.isfile(p) and not os.path.exists(dest) and os.lstat(p).st_ino == st.st_ino
+      and "known by its size and its place in the holding bin only" in obj.get("note", "") and obj["note"].endswith(".") and not unsure(p), (code, obj, unsure(p)))
+p = P["m_bin6"]; hid, dest = hold("m_bin6"); c.execute("UPDATE held SET mtime=NULL WHERE id=?", (hid,)); c.commit(); renumber(dest); past_days(hid)
+with open(dest, "ab") as fh: fh.write(b"longer than the record")
+code, obj = d.restore_held(c, hid); d.purge_holding(c); r = row(hid)
+check("round 7: on such a record a new file number with another size is refused by Put back and left by the purge as not the file that went in", code == 409 and "not the one that went in" in obj.get("error", "") and os.path.isfile(dest) and r["purged"] is None and r["note"] == OTHER and not unsure(p), (code, obj, r))
+p = P["m_bin7"]; hid, dest = hold("m_bin7"); c.execute("UPDATE held SET mtime=NULL WHERE id=?", (hid,)); c.commit(); past_days(hid); gone = d.purge_holding(c); r = row(hid)
+check("round 7: a record from before the date whose file kept its number is deleted when its days are over, as before", not os.path.exists(dest) and r["purged"] is not None, (gone, r))
+# a relink: the copy waits in the bin and the library file has a second name at the old place
+p, lib = P["m_dl1"], P["m_lib1"]; code, obj = d.ui_fix(c, p); hid, dest = obj["held_id"], obj["dest"]; st = renumber(dest); code2, obj2 = d.restore_held(c, hid)   # the mover: the same disk number, a new file number
+check("round 7: after a relink, a copy whose file number changed on the same disk is swapped back in by Put back, and the library file is a single name again",
+      code == 200 and code2 == 200 and os.lstat(p).st_ino == st.st_ino and os.lstat(lib).st_nlink == 1 and not os.path.exists(dest), (code, obj, code2, obj2))
+p, lib = P["m_dl2"], P["m_lib2"]; code, obj = d.ui_fix(c, p); hid, dest = obj["held_id"], obj["dest"]; renumber(dest); c.execute("UPDATE held SET dev=dev+1 WHERE id=?", (hid,)); c.commit()   # a remount
+code2, obj2 = d.restore_held(c, hid); r = row(hid)
+check("round 7: on another disk number the library file's recorded number means nothing any more: Put back does not replace its second name, and says to move it away first",
+      code == 200 and code2 == 409 and "something new" in obj2.get("error", "") and r["link_ino"] is None and os.lstat(p).st_ino == os.lstat(lib).st_ino and os.path.isfile(dest), (code, obj, code2, obj2, r))
+check("round 7: nothing else was deleted: the held files that were not the file, or could not be told for sure, are still on the disk", os.path.isfile(row(hid)["held"]) and len([x for x in birch() if "qa7-4" in x or "qa7-6" in x]) == 2, birch())
 
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)
