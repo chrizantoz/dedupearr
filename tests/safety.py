@@ -38,6 +38,7 @@ for n in (1, 2): P[f"m_lib{n}"] = fake_disk.blob(f"{DATA}/media/movies/Willow Ki
 for n in range(1, 5): P[f"p_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa7p-{n}/Hazel.Quay.S01E0{n}.720p.mkv", 2, f"hazel-quay-{n}", mtime=old)   # QA round 7: Delete all now from a page loaded earlier, and a move beside a slow tidy
 for n in range(1, 13): P[f"e_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa8-{n}/Fern.Gate.S01E{n:02d}.720p.mkv", 2, f"fern-gate-{n}", mtime=old)   # QA round 8: the purge and Put back in the bin's own folders, one purge at a time
 P["e_lib"] = fake_disk.blob(f"{DATA}/media/movies/Slate Mill (2016)/Slate.Mill.2016.1080p.WEB.mkv", 4, "slate-mill", mtime=old); P["e_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-e8/Slate.Mill.2016.1080p.WEB.mkv", 4, "slate-mill", mtime=old)   # QA round 8, LOW-3: a pair stored twice, both with one date
+for n in (1, 2, 3): P[f"n_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/nex1184-{n}/Reed.Bay.S01E0{n}.720p.mkv", 2, f"reed-bay-{n}", mtime=old)   # NEX-1184: the conditions on matching a held file by its size and date
 P["r_other_lib"] = fake_disk.blob(f"{DATA}/media/movies/Tin Bell (2021)/Tin.Bell.2021.1080p.WEB-ONE.mkv", 3, "tin-bell-one", mtime=old)   # another release of a library film, held by one torrent
 P["r_other_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-c/Tin.Bell.2021.1080p.BluRay.x264-TWO.mkv", 6, "tin-bell-two", mtime=old)
 P["r_two_lib"] = fake_disk.blob(f"{DATA}/media/movies/Quiet Lathe (2019)/Quiet.Lathe.2019.1080p.WEB.mkv", 9, "quiet-lathe", mtime=old)   # one film stored twice, nothing a client holds
@@ -607,5 +608,37 @@ try: tp.start(); time.sleep(0.4); waiting_free = tp.is_alive() and not d._LOCKS
 finally: d.BIN_SPOTS_LOCK.release(); tp.join(20)
 check("round 8: a press waiting behind a slow tidy does not hold the lock Auditarr reads while it waits", waiting_free, (tp.is_alive(), d._LOCKS))
 check("round 8: and its move goes through once the tidy is done, with nothing left claimed", ans.get("e", (0,))[0] == 200 and not os.path.exists(p) and not d.BIN_SPOTS and not d.IN_FLIGHT and not d._LOCKS, ans.get("e"))
+# ---------------------------------------------------------------- NEX-1184 (A, with conditions): matching a held file by its size and date
+it = rescan(); check("NEX-1184: the planted rows are old recycle-bin files, each offered its fix", all(it[P[f"n_bin{n}"]]["code"] == "BIN_OLD" and it[P[f"n_bin{n}"]]["fixable"] for n in (1, 2, 3)), [it[P[f"n_bin{n}"]]["code"] for n in (1, 2, 3)])
+KEY = getattr(d, "REMATCHED_KEY", "held_rematched")
+def def_count(cx): return int(d.kv_get(cx, KEY) or 0)
+def rematch_line(): return [h["text"] for h in d.about(c)["health"] if "known again by" in h["text"]]
+# condition 3: every re-match is written in the log with the path and the old and new numbers, and the About tab says how many there were (kept over a restart)
+said_log = []; real_log = d.log; n0 = def_count(c)
+p = P["n_bin1"]; hid, dest = hold("n_bin1"); old_dev, old_ino = os.lstat(dest).st_dev, os.lstat(dest).st_ino; st = renumber(dest)
+d.log = lambda msg, *a, **k: (said_log.append(msg), real_log(msg, *a, **k))[1]
+try: code, obj = d.restore_held(c, hid); code2, obj2 = d.restore_held(c, hid)
+finally: d.log = real_log
+mine = [m for m in said_log if dest in m]
+check("NEX-1184, condition 3: a held file matched again by its size and date is written in the log once, with its path and its old and new disk and file number",
+      code == 200 and len(mine) == 1 and f"{old_dev}/{old_ino}" in mine[0] and f"{st.st_dev}/{st.st_ino}" in mine[0] and "matched again by its size and date" in mine[0], (code, obj, said_log))
+cx = d.db(); n1 = def_count(cx); cx.close()   # a new connection, as after a restart: the count is in the database
+txt = rematch_line()
+check("NEX-1184, condition 3: the About tab says how many held files were matched again this way, and the count is kept in the database over a restart",
+      n1 == n0 + 1 and len(txt) == 1 and txt[0].startswith(f"{n1} file") and "known again by" in txt[0] and txt[0].endswith("."), (n0, n1, txt))
+c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES(?, '0')", (KEY,)); c.commit(); none_said = rematch_line()
+c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES(?, ?)", (KEY, str(n1))); c.commit()
+check("NEX-1184, condition 3: with none matched again, the About tab says nothing about it", none_said == [], none_said)
+p = P["n_bin2"]; hid, dest = hold("n_bin2"); renumber(dest); past_days(hid); d.purge_holding(c); d.purge_holding(c)
+check("NEX-1184, condition 3: a file matched again by the purge is counted too, once", not os.path.exists(dest) and def_count(c) == n1 + 1, (def_count(c), n1, row(hid)))
+# condition 5 (a): a file with the recorded size and date at another place in the bin is not the held file
+p = P["n_bin3"]; hid, dest = hold("n_bin3"); other = os.path.join(os.path.dirname(dest), "Reed.Bay.S01E03.720p.copy.mkv"); shutil.copy2(dest, other); os.remove(dest)
+o_st = os.lstat(other); r0 = row(hid); code, obj = d.restore_held(c, hid)
+check("NEX-1184, condition 5a: a file with the recorded size and date at another place in the bin is not taken by Put back", (o_st.st_size, o_st.st_mtime) == (r0["size"], r0["mtime"])
+      and code == 409 and "no longer in the holding bin" in obj.get("error", "") and os.path.isfile(other) and not os.path.exists(p) and row(hid)["restored"] is None, (code, obj))
+past_days(hid); gone = d.purge_holding(c)
+check("NEX-1184, condition 5a: nor deleted by the purge; that file stays in the bin", os.path.isfile(other) and row(hid)["note"] == "already gone from the bin", (gone, row(hid)))
+os.remove(other)
+# condition 5 (b) is the round 7 check above: "a new file number and another date is not the held file: Put back refuses it and the purge leaves it"
 
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

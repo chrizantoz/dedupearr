@@ -1780,9 +1780,20 @@ def held_here(c, r, st):
     if r["mtime"] is None: return "unsure"
     if st.st_mtime != r["mtime"]: return "other"
     try:   # on another disk number the file number of a relink's library file means nothing any more: Put back then never replaces what sits at the old place
-        c.execute("UPDATE held SET dev=?, ino=?, link_ino=? WHERE id=? AND ino=?", (st.st_dev, st.st_ino, r["link_ino"] if st.st_dev == r["dev"] else None, r["id"], r["ino"])); c.commit()
-    except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not write down the new file number of {r['held']} ({e}); the next look matches it again")
+        cur = c.execute("UPDATE held SET dev=?, ino=?, link_ino=? WHERE id=? AND ino=?", (st.st_dev, st.st_ino, r["link_ino"] if st.st_dev == r["dev"] else None, r["id"], r["ino"]))
+        if cur.rowcount == 1: c.execute("INSERT INTO kv(k,v) VALUES(?, '1') ON CONFLICT(k) DO UPDATE SET v=CAST(v AS INTEGER)+1", (REMATCHED_KEY,))   # NEX-1184, condition 3: counted with the row's change, in one step
+        c.commit()
+        if cur.rowcount == 1: log(f"holding bin: {r['held']} was matched again by its size and date; its disk and file number changed while it waited, from {r['dev']}/{r['ino']} to {st.st_dev}/{st.st_ino}")   # NEX-1184, condition 3
+    except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not write down the new disk and file number of {r['held']} (from {r['dev']}/{r['ino']} to {st.st_dev}/{st.st_ino}): {e}; the next look matches it again")
     return "moved"
+REMATCHED_KEY = "held_rematched"   # NEX-1184, condition 3: how many held files were matched again by size and date after their file number changed (kv, kept over restarts)
+def rematched_held(c):
+    """NEX-1184, condition 3: the About tab's line for the held files matched again by their size and date, or None while there are none."""
+    try: n = int(kv_get(c, REMATCHED_KEY) or 0)
+    except (TypeError, ValueError): n = 0
+    if n <= 0: return None
+    return {"level": "ok", "text": f"{n} {'file' if n == 1 else 'files'} in the holding bin {'was' if n == 1 else 'were'} known again by {'its' if n == 1 else 'their'} size and date after {'its' if n == 1 else 'their'} file number changed while {'it' if n == 1 else 'they'} waited "
+                                   "(on Unraid the mover or a remount can do that). Each is written in the log with its old and new numbers."}
 def unsure_held(c):
     """QA round 7: the held rows the purge left alone because their file could not be told for sure (held_here: 'unsure'), for the About tab."""
     return [{"id": r["id"], "orig": r["orig"], "held": r["held"],
@@ -2481,6 +2492,7 @@ def about(c):
         health.append({"level": "warn", "text": f"{n_split} download{'s' if n_split != 1 else ''} that Dedupearr merged with the library file came apart again: something on the server copies files between disks (a disk balancer, or a mover that copies instead of moving). Merging again won't stick until that stops, so {'they are' if n_split != 1 else 'it is'} left out of 'can go right now'."})
     for lm in lost_moves(c): health.append({"level": "warn", "text": lm["text"]})   # QA round 4, LOW-2: a file Dedupearr lost track of is always said, with both places
     for uh in unsure_held(c): health.append({"level": "warn", "text": uh["text"]})   # QA round 7: a held file the purge could not tell for sure, with both places
+    if (rm := rematched_held(c)): health.append(rm)   # NEX-1184, condition 3: how many held files were known again by their size and date
     au = auditarr_status()
     if au: health.append({"level": "ok", "text": f"Auditarr: {au['note']}; its trash is left alone."} if au["ok"] else {"level": "warn", "text": f"Auditarr could not be read: {au['note']}. Files it changed are explained less precisely until it answers."})
     px = plex_status()
