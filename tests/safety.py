@@ -36,6 +36,8 @@ for n in (6, 7): P[f"q_pair{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa6-pair
 for n in range(1, 8): P[f"m_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa7-{n}/Birch.Wharf.S01E0{n}.720p.mkv", 2, f"birch-wharf-{n}", mtime=old)   # QA round 7: a held file whose file number changes while it waits
 for n in (1, 2): P[f"m_lib{n}"] = fake_disk.blob(f"{DATA}/media/movies/Willow Kiln {n} (2018)/Willow.Kiln.{n}.2018.1080p.WEB.mkv", 4, f"willow-kiln-{n}", mtime=old); P[f"m_dl{n}"] = fake_disk.blob(f"{DATA}/torrents/misc-k{n}/Willow.Kiln.{n}.2018.1080p.WEB.mkv", 4, f"willow-kiln-{n}", mtime=old)   # and two pairs stored twice, for a relink
 for n in range(1, 5): P[f"p_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa7p-{n}/Hazel.Quay.S01E0{n}.720p.mkv", 2, f"hazel-quay-{n}", mtime=old)   # QA round 7: Delete all now from a page loaded earlier, and a move beside a slow tidy
+for n in range(1, 13): P[f"e_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa8-{n}/Fern.Gate.S01E{n:02d}.720p.mkv", 2, f"fern-gate-{n}", mtime=old)   # QA round 8: the purge and Put back in the bin's own folders, one purge at a time
+P["e_lib"] = fake_disk.blob(f"{DATA}/media/movies/Slate Mill (2016)/Slate.Mill.2016.1080p.WEB.mkv", 4, "slate-mill", mtime=old); P["e_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-e8/Slate.Mill.2016.1080p.WEB.mkv", 4, "slate-mill", mtime=old)   # QA round 8, LOW-3: a pair stored twice, both with one date
 P["r_other_lib"] = fake_disk.blob(f"{DATA}/media/movies/Tin Bell (2021)/Tin.Bell.2021.1080p.WEB-ONE.mkv", 3, "tin-bell-one", mtime=old)   # another release of a library film, held by one torrent
 P["r_other_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-c/Tin.Bell.2021.1080p.BluRay.x264-TWO.mkv", 6, "tin-bell-two", mtime=old)
 P["r_two_lib"] = fake_disk.blob(f"{DATA}/media/movies/Quiet Lathe (2019)/Quiet.Lathe.2019.1080p.WEB.mkv", 9, "quiet-lathe", mtime=old)   # one film stored twice, nothing a client holds
@@ -49,6 +51,7 @@ world["deluge"] += [{"id": "saltpack", "name": "Salt.Meadow.S01.1080p.WEB-GRP", 
                     {"id": "tinbell", "name": "Tin.Bell.2021.1080p.BluRay.x264-TWO", "save_path": os.path.join(DATA, "torrents", "misc-c"), "files": [os.path.basename(P["r_other_dl"])], "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "movies"}]
 world["plex"]["sections"][0]["items"] += [{"title": "Tin Bell (2021)", "media": [[P["r_other_lib"]]]}, {"title": "Quiet Lathe (2019)", "media": [[P["r_two_lib"]]]}]
 world["plex"]["sections"][0]["items"] += [{"title": f"Willow Kiln {n} (2018)", "media": [[P[f"m_lib{n}"]]]} for n in (1, 2)]
+world["plex"]["sections"][0]["items"].append({"title": "Slate Mill (2016)", "media": [[P["e_lib"]]]})
 world["roots"]["sonarr"].append(f"{DATA}/shelf")
 world["series"] += [{"id": 801, "title": "Trash", "seriesType": "standard", "path": f"{DATA}/media/tv/Trash"}, {"id": 802, "title": "Complete", "seriesType": "standard", "path": f"{DATA}/media/tv/Complete"},
                     {"id": 803, "title": "Downloads", "seriesType": "standard", "path": f"{DATA}/shelf/Downloads"}]
@@ -495,5 +498,114 @@ try:
 finally: d.BIN_SPOTS_LOCK.release(); os.rename = real_rename; tp.join(20)
 check("round 7: a finished move lets go of the lock Auditarr reads and of its claim on the file while a slow tidy still holds the bin's list (LOW-2)", freed, (freed, d.IN_FLIGHT, d._LOCKS))
 check("round 7: and the move itself went through, with nothing left claimed afterwards", ans.get("p", (0,))[0] == 200 and not os.path.exists(p) and not d.BIN_SPOTS and not d.IN_FLIGHT and not d._LOCKS, (ans.get("p"), d.BIN_SPOTS))
+
+# ---------------------------------------------------------------- QA round 8: the purge and Put back through the bin's own folders, a Put back that never replaces a file, one purge at a time
+it = rescan(); EK = [f"e_bin{n}" for n in range(1, 13)]; real_here = d.held_here
+check("round 8: the planted rows are old recycle-bin files and a pair stored twice with one date, each offered its fix", all(it[P[k]]["code"] == "BIN_OLD" and it[P[k]]["fixable"] for k in EK)
+      and it[P["e_dl"]]["fix_kind"] == "relink" and os.lstat(P["e_dl"]).st_mtime_ns == os.lstat(P["e_lib"]).st_mtime_ns, ({k: it[P[k]]["code"] for k in EK}, it[P["e_dl"]].get("fix_kind")))
+# LOW-1: a folder in the bin swapped for a link between the purge's look at the file and its delete
+hid, dest = hold("e_bin1"); fold = os.path.dirname(dest); decoy = os.path.join(OUT, "r8-decoy"); keep = fake_disk.blob(os.path.join(decoy, os.path.basename(dest)), 2, "a-library-file-elsewhere")
+def swap_after_look(cx, r, st):
+    m = real_here(cx, r, st)
+    if r["id"] == hid: os.rename(fold, fold + ".real"); os.symlink(decoy, fold)   # someone with a hand in the bin, right then
+    return m
+d.held_here = swap_after_look
+try: gone = d.purge_holding(c, everything=True, only={hid})
+finally: d.held_here = real_here
+check("round 8: a folder in the bin swapped for a link after the purge looked at the file: the delete stays in the bin and never reaches the file behind the link (LOW-1)",
+      os.path.isfile(keep) and not os.path.exists(os.path.join(fold + ".real", os.path.basename(dest))) and row(hid)["purged"] is not None, (gone, os.path.exists(keep), row(hid)))
+os.remove(fold); shutil.rmtree(fold + ".real")
+# LOW-2: Put back never replaces a file that came to the old place after it looked
+p = P["e_bin2"]; hid, dest = hold("e_bin2"); real_mkd = os.makedirs
+def import_meanwhile(path, *a, **k):
+    real_mkd(path, *a, **k)
+    if path == os.path.dirname(p) and not os.path.exists(p): open(p, "wb").write(b"a new import under the same name")   # an arr imports a new file to that name right then
+os.makedirs = import_meanwhile
+try: code, obj = d.restore_held(c, hid)
+finally: os.makedirs = real_mkd
+check("round 8: a file that comes to the old place after Put back looked is never replaced: refused in words, the new file kept, the held file still in the bin (LOW-2)",
+      code == 409 and "something new" in obj.get("error", "") and open(p, "rb").read() == b"a new import under the same name" and os.path.isfile(dest) and row(hid)["restored"] is None, (code, obj))
+os.remove(p); code, obj = d.restore_held(c, hid)
+check("round 8: with the old place free, Put back links the file there and its name in the bin goes", code == 200 and os.path.isfile(p) and not os.path.exists(dest) and os.lstat(p).st_nlink == 1 and row(hid)["restored"], (code, obj))
+real_link = os.link
+for k, eno, nm in (("e_bin3", 18, "EXDEV"), ("e_bin4", 38, "ENOSYS")):   # a share that makes no hard links (an Unraid share can be set so)
+    p = P[k]; hid, dest = hold(k)
+    def no_links(*a, _e=eno, **kw): raise OSError(_e, os.strerror(_e))
+    os.link = no_links
+    try: code, obj = d.restore_held(c, hid)
+    finally: os.link = real_link
+    check(f"round 8: on a share without hard links ({nm}) Put back moves the file back as before", code == 200 and os.path.isfile(p) and not os.path.exists(dest) and row(hid)["restored"], (code, obj))
+# LOW-3: after a relink the copy in the bin became a second name of the library file (a tool that hardlinks duplicates), with the recorded size and date
+p, lib = P["e_dl"], P["e_lib"]; code, obj = d.ui_fix(c, p); hid, dest = obj["held_id"], obj["dest"]
+os.remove(dest); os.link(lib, dest); code2, obj2 = d.restore_held(c, hid); r = row(hid)
+check("round 8: Put back of a file that is one and the same as the file at its old place is not called put back: refused in words, its row stays (LOW-3)",
+      code == 200 and code2 == 409 and "one and the same file" in obj2.get("error", "") and r["restored"] is None and os.path.lexists(dest) and os.lstat(p).st_ino == os.lstat(lib).st_ino, (code, obj, code2, obj2, r))
+past_days(hid); gone = d.purge_holding(c)
+check("round 8: and when its days are over the purge takes only that name away: the library file and its name at the old place stay", not os.path.lexists(dest) and os.path.isfile(lib) and os.path.isfile(p) and os.lstat(lib).st_ino == os.lstat(p).st_ino, (gone, row(hid)))
+p = P["e_bin12"]; hid, dest = hold("e_bin12"); os.link(dest, p); code, obj = d.restore_held(c, hid)   # someone put it back by hand as a second name
+check("round 8: a file put back by hand as a second name is said to be one and the same file, not something new, and its row stays (LOW-3)", code == 409 and "one and the same file" in obj.get("error", "")
+      and row(hid)["restored"] is None and os.lstat(p).st_ino == os.lstat(dest).st_ino, (code, obj))
+# LOW-4: the About tab says an unsure file is kept on Delete all now too, not that its days ran out
+p = P["e_bin5"]; hid, dest = hold("e_bin5"); c.execute("UPDATE held SET mtime=NULL WHERE id=?", (hid,)); c.commit(); renumber(dest)
+gone = d.purge_holding(c, everything=True, only={hid}); txt = unsure(p)
+check("round 8: a file Delete all now left because it could not be told for sure is said on the About tab as kept on Delete all now too, not as days that ran out (LOW-4)",
+      os.path.isfile(dest) and len(txt) == 1 and "Delete all now" in txt[0] and "ran out" not in txt[0], (gone, txt))
+# LOW-5: one purge at a time
+h6, d6 = hold("e_bin6"); h7, d7 = hold("e_bin7"); entered, let_go = threading.Event(), threading.Event(); first = {}
+def slow_look(cx, r, st):
+    m = real_here(cx, r, st)
+    if r["id"] == h6: entered.set(); let_go.wait(20)   # the first purge is busy with this file (disks spinning up)
+    return m
+def first_purge():
+    cx = d.db()
+    try: first["got"] = d.purge_holding(cx, everything=True, only={h6})
+    finally: cx.close()
+d.held_here = slow_look; t = threading.Thread(target=first_purge); t.start(); entered.wait(20)
+try:
+    try: second = d.ui_purge(c, True, [h7])
+    except Exception as e: second = (0, {"error": repr(e)})
+finally: let_go.set(); t.join(20); d.held_here = real_here
+check("round 8: a second Delete all now while a purge runs is refused in plain words and deletes nothing (LOW-5)", second[0] == 409 and "already being emptied" in second[1].get("error", "") and os.path.isfile(d7) and row(h7)["purged"] is None, second)
+check("round 8: and the purge that was running finished its own work", first.get("got", (0,))[0] == 1 and not os.path.exists(d6), first)
+h8, d8 = hold("e_bin8"); past_days(h8); lock = getattr(d, "PURGE_LOCK", None) or threading.RLock(); have, free = threading.Event(), threading.Event(); wait0 = getattr(d, "PURGE_WAIT", 600)
+def other_purge():
+    with lock: have.set(); free.wait(20)
+t = threading.Thread(target=other_purge); t.start(); have.wait(20); d.PURGE_WAIT = 0.3
+try: rescan(); kept8 = os.path.isfile(d8) and row(h8)["purged"] is None
+finally: d.PURGE_WAIT = wait0
+check("round 8: the nightly scan's purge does not run beside a Delete all now still running; after its wait it deletes nothing this time (LOW-5)", kept8, row(h8))
+d.PURGE_WAIT = 20; threading.Timer(0.5, free.set).start()
+try: rescan()
+finally: d.PURGE_WAIT = wait0; free.set(); t.join(20)
+check("round 8: and when that Delete all now is done within its wait, it goes on and deletes the file whose days are over", not os.path.exists(d8) and row(h8)["purged"] is not None, row(h8))
+h9, d9 = hold("e_bin9"); r9 = row(h9); claimed, done9 = threading.Event(), threading.Event()
+def put_back_under_way(): mine = d.flight_take([r9["orig"]]); claimed.set(); done9.wait(20); d.flight_drop(mine)
+t = threading.Thread(target=put_back_under_way); t.start(); claimed.wait(20)
+try: gone = d.purge_holding(c, everything=True, only={h9})
+finally: done9.set(); t.join(20)
+check("round 8: the purge never deletes a file a Put back (or a fix) in another press is working on; the row says why (LOW-5)", gone == (0, 0) and os.path.isfile(d9) and row(h9)["purged"] is None and "working on this file" in (row(h9)["note"] or ""), (gone, row(h9)))
+gone = d.purge_holding(c, everything=True, only={h9}); check("round 8: once that press is done, the next purge deletes it", gone[0] == 1 and not os.path.exists(d9), gone)
+h10, d10 = hold("e_bin10"); r10 = row(h10); real_take = d.flight_take; did = []
+def put_back_and_hold_again(paths):
+    if paths == [r10["orig"]] and not did:   # right before the purge acts on the row it read: the file was put back and held again, the same day, at the same place
+        did.append(0); os.rename(d10, r10["orig"]); c2 = d.db(); c2.execute("UPDATE held SET restored=? WHERE id=?", (time.time(), h10)); os.rename(r10["orig"], d10)
+        did.append(c2.execute("INSERT INTO held(orig,held,size,dev,ino,at,kind,why,link_ino,mtime) VALUES(?,?,?,?,?,?,?,?,?,?)", (r10["orig"], d10, r10["size"], r10["dev"], r10["ino"], time.time(), r10["kind"], r10["why"], r10["link_ino"], r10["mtime"])).lastrowid); c2.commit(); c2.close()
+    return real_take(paths)
+d.flight_take = put_back_and_hold_again
+try: gone = d.purge_holding(c, everything=True, only={h10})
+finally: d.flight_take = real_take
+check("round 8: a row put back after the purge read its list is not deleted by that purge, even when the same file was held again at the same place (LOW-5)",
+      gone == (0, 0) and os.path.isfile(d10) and len(did) == 2 and row(did[1])["purged"] is None, (gone, did, os.path.exists(d10)))
+# a press that waits behind a slow tidy does not hold the lock Auditarr reads meanwhile
+p = P["e_bin11"]; ans = {}
+def press_e():
+    cx = d.db()
+    try: ans["e"] = d.ui_fix(cx, p)
+    finally: cx.close()
+d.BIN_SPOTS_LOCK.acquire(); tp = threading.Thread(target=press_e)   # a slow tidy elsewhere holds the bin's list
+try: tp.start(); time.sleep(0.4); waiting_free = tp.is_alive() and not d._LOCKS
+finally: d.BIN_SPOTS_LOCK.release(); tp.join(20)
+check("round 8: a press waiting behind a slow tidy does not hold the lock Auditarr reads while it waits", waiting_free, (tp.is_alive(), d._LOCKS))
+check("round 8: and its move goes through once the tidy is done, with nothing left claimed", ans.get("e", (0,))[0] == 200 and not os.path.exists(p) and not d.BIN_SPOTS and not d.IN_FLIGHT and not d._LOCKS, ans.get("e"))
 
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

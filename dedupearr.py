@@ -1089,7 +1089,8 @@ def scan(c=None, now=None):
     try:
         started = now; n = 0; total = 0
         apply_skip(c, now)   # #38: a skip list changed on the container closes (or brings back) its rows before the walk, so they are remembered for Undo
-        purge_holding(c, now)
+        try: purge_holding(c, now, wait=PURGE_WAIT)   # QA round 8, LOW-5: one purge at a time; a Delete all now still running is waited for
+        except PurgeBusy: log(f"holding bin: 'Delete all now' was still emptying the holding bin after {PURGE_WAIT} s, so this scan deleted nothing; the next scan does")
         c.execute("DELETE FROM file")
         for path, st in walk(SCAN_ROOTS):
             c.execute("INSERT OR REPLACE INTO file(path,dev,ino,nlink,size,mtime,kind,seen,arrived) VALUES(?,?,?,?,?,?,?,?,?)",
@@ -1593,10 +1594,11 @@ def hold_file(c, path, kind, why, now=None, link_to=None):
     f = c.execute("SELECT path FROM file WHERE path=?", (path,)).fetchone()   # the lock looks at the disk too, so it only ever gets a path the scan recorded (CodeQL #13)
     if not f: return 409, {"error": "the last scan has no record of that file, so nothing was moved; scan again and look at the row once more"}
     path = f["path"]; mine = tok = None; now = now or time.time()
-    try: mine = flight_take([path]); tok = lock_take(path, "moving it to the holding bin")
-    except FileBusy as e: flight_drop(mine); return 409, {"error": str(e)}
     spot = bin_spot_take(os.path.dirname(hold_target(path, now)))   # QA round 6, LOW-3: the folder this move makes in the bin is not tidied away by another press
-    try: return _hold_file(c, path, kind, why, now, link_to)
+    try:   # QA round 8: the spot first, so a press that waits behind a slow tidy holds neither Auditarr's lock nor the in-flight claim meanwhile
+        try: mine = flight_take([path]); tok = lock_take(path, "moving it to the holding bin")
+        except FileBusy as e: return 409, {"error": str(e)}
+        return _hold_file(c, path, kind, why, now, link_to)
     finally: lock_drop(tok); flight_drop(mine); bin_spot_drop(spot)   # QA round 7, LOW-2: the spot last, and dropping it never waits for a slow tidy, so neither keeps Auditarr's lock or the in-flight claim
 MOVING = set()   # #47: held rows whose move this process is making right now; reconcile_holding never settles them under its feet
 BIN_SPOTS = []; BIN_SPOTS_LOCK = threading.Lock()   # QA round 6, LOW-3: (folder in the holding bin, thread) for each move under way, from before its folder is made until its file is in it
@@ -1784,7 +1786,7 @@ def held_here(c, r, st):
 def unsure_held(c):
     """QA round 7: the held rows the purge left alone because their file could not be told for sure (held_here: 'unsure'), for the About tab."""
     return [{"id": r["id"], "orig": r["orig"], "held": r["held"],
-             "text": "A file in the holding bin needs a look, and Dedupearr did not delete it when its days ran out: its file number changed while it waited (the mover or a remount can do that), "
+             "text": "A file in the holding bin needs a look. Dedupearr keeps it, both when its days run out and when you press Delete all now: its file number changed while it waited (the mover or a remount can do that), "   # QA round 8, LOW-4: Delete all now leaves it too
                      f"and its record is from before Dedupearr wrote down a file's date, so Dedupearr cannot tell for sure that it is the file that went in. Its place in the holding bin: {r['held']}. Its old place: {r['orig']}. "
                      "Put back (Actions tab) still returns it while its size is the one written down; or look at it and delete it by hand."}
             for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL AND note=? ORDER BY at", (SAY_UNSURE,)).fetchall()]
@@ -1828,25 +1830,74 @@ def _restore_held(c, hid):
     if r["state"]: return 409, {"error": "its move into the holding bin was cut short and is settled on the next scan; nothing was moved"}   # #47
     if not any(r["orig"].startswith(x.rstrip("/") + "/") for x in SCAN_ROOTS if x.rstrip("/")): return 409, {"error": "its old place is outside the folders Dedupearr scans now, so it was not put back; nothing was moved"}
     if not plain_way(r["orig"]): return 409, {"error": "a folder on the way to its old place is now a link to another place, so it was not put back; nothing was moved"}
-    if not plain_way(r["held"], held_top(r["orig"], r["held"])): return 409, {"error": "a folder inside the holding bin is a link to another place, so the file was left where it is; nothing was moved"}
-    try: st = os.lstat(r["held"])
+    try: fd, name = bin_dir_open(held_top(r["orig"], r["held"]), r["held"])   # QA round 8, LOW-1: Put back looks at and moves the file through this folder
     except FileNotFoundError: return 409, {"error": "the file is no longer in the holding bin (someone moved it by hand)"}
-    match = held_here(c, r, st)   # QA round 7: the file number alone no longer decides; 'unsure' is the recorded size at the recorded place inside the bin (plain_way above)
-    if match == "other": return 409, {"error": "the file in the holding bin is not the one that went in, so it is left alone"}
-    if match != "same" and st.st_dev != r["dev"]: r = dict(r, link_ino=None)   # another disk number: a relink's library file is no longer known by its number, so what sits at the old place is never replaced (held_here wrote the same on the row)
-    if os.path.lexists(r["orig"]):
-        so = os.lstat(r["orig"])   # a relink left a hardlink to the library file here; it may be replaced only while the library still holds the same file under another name
-        if not (r["kind"] == "relink" and r["link_ino"] and stat_regular(so) and (so.st_ino, so.st_size) == (r["link_ino"], r["size"]) and so.st_nlink >= 2):
-            return 409, {"error": "something new already sits at its old place, so nothing was moved; move that away first"}
-    try: os.makedirs(os.path.dirname(r["orig"]), exist_ok=True); os.rename(r["held"], r["orig"])
-    except OSError as e:
-        if e.errno in (17, 20): return 409, {"error": SAY_PLACE_TAKEN}   # EEXIST, ENOTDIR: a folder on the way to its old place is a file now
-        return (409, {"error": READ_ONLY_NOTE}) if e.errno in (30, 13, 1) else (500, {"error": f"putting it back failed, nothing was changed: {e.strerror or e}"})
+    except (OSError, ValueError) as e:
+        if isinstance(e, ValueError) or e.errno == 20: return 409, {"error": "a folder inside the holding bin is a link to another place, so the file was left where it is; nothing was moved"}   # ENOTDIR
+        return 500, {"error": f"putting it back failed, nothing was changed: {e.strerror or e}"}
+    try: out = _put_back(c, r, fd, name)
+    finally: os.close(fd)
+    if out[0] != 200: return out
+    match = out[1]
     c.execute("UPDATE held SET restored=? WHERE id=?", (time.time(), hid)); c.execute("DELETE FROM merged WHERE held_id=?", (hid,)); c.commit(); tidy_holding(os.path.dirname(r["held"]))   # #49: undone on purpose is not 'came apart'
     unsure = ("Its file number in the holding bin had changed while it waited (the mover or a remount can do that), and its record is from before Dedupearr wrote down a file's date, "
               "so it was known by its size and its place in the holding bin only. ") if match == "unsure" else ""
     record_action(c, "on", "undo", r["orig"], f"put back from the holding bin (held {datetime.datetime.fromtimestamp(r['at']):%Y-%m-%d %H:%M})", "back in its old place; " + ("known by its size and its place in the holding bin only; " if unsure else "") + "the next scan judges it again")
     return 200, {"ok": True, "note": "Put back in its old place. " + unsure + "The next scan judges it again.", **({"magnet": r["magnet"]} if r["magnet"] else {})}   # #24: the page still offers the link once the row has left the bin
+SAY_SOMETHING_NEW = "something new already sits at its old place, so nothing was moved; move that away first"
+SAY_SAME_FILE = ("the file in the holding bin and the file at its old place are one and the same file with two names (a tool that hardlinks duplicates can do that), "
+                 "so there is nothing to put back; nothing was moved and it stays listed here. Deleting its name in the holding bin does not delete the file at its old place.")
+NO_HARDLINKS = (18, 1, 38, 95, 31)   # EXDEV, EPERM, ENOSYS, EOPNOTSUPP, EMLINK: this share makes no hard links (an Unraid share can be set so)
+def _put_back_failed(e):
+    if e.errno in (17, 20): return 409, {"error": SAY_PLACE_TAKEN}   # EEXIST, ENOTDIR: a folder on the way to its old place is a file now
+    return (409, {"error": READ_ONLY_NOTE}) if e.errno in (30, 13, 1) else (500, {"error": f"putting it back failed, nothing was changed: {e.strerror or e}"})
+def _put_back(c, r, fd, name):
+    """Put back's look and move, once the file's folder in the holding bin is open (fd, from bin_dir_open). Returns (200, held_here's match) when the
+    file is at its old place and no longer in the bin, else (code, obj) to answer with. QA round 8: the file is linked to its old place and then
+    its name in the bin removed, so a file that comes to the old place after the look is never replaced (LOW-2); a share without hard links
+    moves it as before, right after one more look. A file that is one and the same as the one at its old place is never called put back (LOW-3)."""
+    try: st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError: return 409, {"error": "the file is no longer in the holding bin (someone moved it by hand)"}
+    match = held_here(c, r, st)   # QA round 7: the file number alone no longer decides; 'unsure' is the recorded size at the recorded place inside the bin (bin_dir_open above)
+    if match == "other": return 409, {"error": "the file in the holding bin is not the one that went in, so it is left alone"}
+    if match != "same" and st.st_dev != r["dev"]: r = dict(r, link_ino=None)   # another disk number: a relink's library file is no longer known by its number, so what sits at the old place is never replaced (held_here wrote the same on the row)
+    so = None
+    if os.path.lexists(r["orig"]):
+        so = os.lstat(r["orig"])   # a relink left a hardlink to the library file here; it may be replaced only while the library still holds the same file under another name
+        if (so.st_dev, so.st_ino) == (st.st_dev, st.st_ino): return 409, {"error": SAY_SAME_FILE}   # QA round 8, LOW-3: two names of one file; a rename between them does nothing
+        if not (r["kind"] == "relink" and r["link_ino"] and stat_regular(so) and (so.st_ino, so.st_size) == (r["link_ino"], r["size"]) and so.st_nlink >= 2):
+            return 409, {"error": SAY_SOMETHING_NEW}
+    try: os.makedirs(os.path.dirname(r["orig"]), exist_ok=True)
+    except OSError as e: return _put_back_failed(e)
+    try:
+        if so is not None:   # a relink: the library's second name is replaced on purpose, in one step, so a client never finds the name missing
+            now_o = os.lstat(r["orig"])
+            if (now_o.st_dev, now_o.st_ino) != (so.st_dev, so.st_ino): return 409, {"error": SAY_SOMETHING_NEW}   # QA round 8, LOW-2: changed since the look above
+            os.rename(name, r["orig"], src_dir_fd=fd)
+        else:
+            try: os.link(name, r["orig"], src_dir_fd=fd, follow_symlinks=False)   # QA round 8, LOW-2: a link never replaces what came to the old place since the look above
+            except FileExistsError: return 409, {"error": SAY_SOMETHING_NEW}
+            except OSError as e:
+                if e.errno not in NO_HARDLINKS: raise
+                if os.path.lexists(r["orig"]): return 409, {"error": SAY_SOMETHING_NEW}   # no hard links here: moved as before, right after one more look
+                os.rename(name, r["orig"], src_dir_fd=fd)
+            else:
+                try: os.remove(name, dir_fd=fd)   # the file's name in the bin; it keeps the one at its old place
+                except FileNotFoundError: pass
+                except OSError as e:   # the file has a name at both places now: the new one is taken away again, so nothing changed
+                    try:
+                        x = os.lstat(r["orig"])
+                        if (x.st_dev, x.st_ino) == (st.st_dev, st.st_ino): os.remove(r["orig"])
+                    except OSError as e2:
+                        note_error(f"holding bin: putting back {r['orig']} left one file with a name at its old place and one in the holding bin ({e}; {e2}); nothing was deleted")
+                        return 500, {"error": "putting it back stopped half way: the file has a name at its old place and one in the holding bin (one file, not a copy); nothing was deleted, and it is written on the About tab"}
+                    return _put_back_failed(e)
+    except OSError as e: return _put_back_failed(e)
+    try:   # QA round 8, LOW-3: still in the bin, as the same file as at its old place, means the rename did nothing
+        b2, o2 = os.stat(name, dir_fd=fd, follow_symlinks=False), os.lstat(r["orig"])
+        if (b2.st_dev, b2.st_ino) == (o2.st_dev, o2.st_ino): return 409, {"error": SAY_SAME_FILE}
+    except OSError: pass
+    return 200, match
 def scan_rows(c, path):
     """What the last scan wrote down about one file (its file record and its verdict), read right before a fix moves it."""
     return {t: dict(r) for t, r in (("file", c.execute("SELECT * FROM file WHERE path=?", (path,)).fetchone()), ("verdict", c.execute("SELECT * FROM verdict WHERE path=?", (path,)).fetchone())) if r}
@@ -1883,27 +1934,67 @@ def tidy_holding(d):
                 finally: os.close(fd)
             except OSError: return
             d = os.path.dirname(d)
-def purge_holding(c, now=None, everything=False, only=None):
+BIN_WALK = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW   # QA round 8, LOW-1: how each folder below the holding bin is opened: never through a link
+def bin_dir_open(top, path):
+    """QA round 8, LOW-1: the folder that holds `path`, opened from the holding bin `top` down one folder at a time without following a link (as
+    tidy_holding walks), and the file's own name in it. The look at the file and the delete or move that follow all go through this one folder,
+    so a folder inside the bin swapped for a link, before the look or between the look and the delete, can never lead them outside the bin.
+    The caller closes the folder. Raises FileNotFoundError when a folder on the way is gone, NotADirectoryError when one is a link or not a
+    folder, ValueError when path is not inside top."""
+    top = os.path.normpath(top); path = os.path.normpath(path)
+    if not path.startswith(top + os.sep): raise ValueError("not inside the holding bin")
+    names = os.path.relpath(path, top).split(os.sep)
+    fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        for name in names[:-1]: nxt = os.open(name, BIN_WALK, dir_fd=fd); os.close(fd); fd = nxt
+    except BaseException: os.close(fd); raise
+    return fd, names[-1]
+SAY_BIN_LINKED_ROW = "left alone: a folder inside the holding bin is a link to another place"
+SAY_PURGE_BUSY = ("the holding bin is already being emptied (another press of Delete all now, or the nightly scan's clean-up), so nothing was deleted by this press; "
+                  "wait a moment, then reload the page")
+SAY_PURGE_IN_FLIGHT = "left alone this time: a Put back or a fix was working on this file at that moment; the next purge looks again"
+PURGE_LOCK = threading.RLock()   # QA round 8, LOW-5: one purge at a time (Delete all now, the nightly scan's); ui_purge holds it from its first look at the list to its answer
+PURGE_WAIT = 600   # seconds the nightly scan's purge waits for a Delete all now still running before it skips this time (QA round 8, LOW-5)
+class PurgeBusy(RuntimeError): pass
+def purge_holding(c, now=None, everything=False, only=None, wait=None):
     """Delete what has waited HOLD_DAYS in the holding bin, but only a file that is still the one that went in. Returns (files, bytes).
     everything=True is 'Delete all now' on the Actions tab: every file the bin listed when it was pressed goes at once, its days left or not.
     only: the ids of the rows that list showed (ui_purge reads them first); without it, everything=True takes the rows listed right before the
     reconcile below. A row that reconcile brings into the list (a move cut short, finished; a lost row found again) was not on it: it is not
-    deleted by this press and waits its days (QA round 6, MEDIUM-1)."""
+    deleted by this press and waits its days (QA round 6, MEDIUM-1).
+    wait (QA round 8, LOW-5): one purge runs at a time; how many seconds to wait for one already running (None: as long as it takes, 0: not at
+    all). Raises PurgeBusy when it is still running after that."""
+    if not (PURGE_LOCK.acquire(blocking=False) if wait == 0 else PURGE_LOCK.acquire(timeout=-1 if wait is None else wait)): raise PurgeBusy(SAY_PURGE_BUSY)
+    try: return _purge_holding(c, now, everything, only)
+    finally: PURGE_LOCK.release()
+def _purge_holding(c, now, everything, only):
     now = now or time.time(); n = b = 0
     if everything and only is None: only = {r["id"] for r in c.execute("SELECT id FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL")}
     reconcile_holding(c)
     for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL AND at < ?", (now + 1 if everything else now - HOLD_DAYS * 86400,)).fetchall():
         if only is not None and r["id"] not in only: continue   # MEDIUM-1: not in the list the press was made on
-        if not plain_way(r["held"], held_top(r["orig"], r["held"])): c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: a folder inside the holding bin is a link to another place", r["id"])); continue
-        try: st = os.lstat(r["held"])
-        except FileNotFoundError: c.execute("UPDATE held SET purged=?, note=? WHERE id=?", (now, "already gone from the bin", r["id"])); continue
-        match = held_here(c, r, st)   # QA round 7: a file whose number changed while it waited is still matched by its size and date
-        if match == "other": c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: not the file that went in", r["id"])); continue
-        if match == "unsure": c.execute("UPDATE held SET note=? WHERE id=?", (SAY_UNSURE, r["id"])); continue   # never deleted on its size alone; said on the About tab
-        try: os.remove(r["held"])
-        except OSError as e: note_error(f"holding bin: could not delete {r['held']}: {e}"); continue
-        c.execute("UPDATE held SET purged=? WHERE id=?", (now, r["id"])); n += 1; b += r["size"]; tidy_holding(os.path.dirname(r["held"]))
-        record_action(c, "on", "purge", r["orig"], "you emptied the holding bin" if everything else f"{HOLD_DAYS} days in the holding bin ran out", f"deleted, {human(r['size'])} back")
+        try: mine = flight_take([r["orig"]])   # QA round 8, LOW-5: claimed as Put back and a fix claim it, so the purge never acts on a file one of them is moving right now
+        except FileBusy: c.execute("UPDATE held SET note=? WHERE id=?", (SAY_PURGE_IN_FLIGHT, r["id"])); continue
+        try:
+            r = c.execute("SELECT * FROM held WHERE id=? AND restored IS NULL AND purged IS NULL AND state IS NULL", (r["id"],)).fetchone()   # QA round 8, LOW-5: read again under the claim
+            if not r: continue   # put back (or settled) since the list was read: no longer this purge's to delete
+            try: fd, name = bin_dir_open(held_top(r["orig"], r["held"]), r["held"])   # QA round 8, LOW-1: the purge's look and delete go through this folder
+            except FileNotFoundError: c.execute("UPDATE held SET purged=?, note=? WHERE id=?", (now, "already gone from the bin", r["id"])); continue
+            except (OSError, ValueError) as e:
+                if isinstance(e, ValueError) or e.errno == 20: c.execute("UPDATE held SET note=? WHERE id=?", (SAY_BIN_LINKED_ROW, r["id"])); continue   # ENOTDIR: a folder on the way is a link (or not a folder)
+                note_error(f"holding bin: could not open the folder of {r['held']}: {e}"); continue
+            try:
+                try: st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                except FileNotFoundError: c.execute("UPDATE held SET purged=?, note=? WHERE id=?", (now, "already gone from the bin", r["id"])); continue
+                match = held_here(c, r, st)   # QA round 7: a file whose number changed while it waited is still matched by its size and date
+                if match == "other": c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: not the file that went in", r["id"])); continue
+                if match == "unsure": c.execute("UPDATE held SET note=? WHERE id=?", (SAY_UNSURE, r["id"])); continue   # never deleted on its size alone; said on the About tab
+                try: os.remove(name, dir_fd=fd)   # QA round 8, LOW-1: in the folder looked at, never through a link swapped in since
+                except OSError as e: note_error(f"holding bin: could not delete {r['held']}: {e}"); continue
+            finally: os.close(fd)
+            c.execute("UPDATE held SET purged=? WHERE id=?", (now, r["id"])); n += 1; b += r["size"]; tidy_holding(os.path.dirname(r["held"]))
+            record_action(c, "on", "purge", r["orig"], "you emptied the holding bin" if everything else f"{HOLD_DAYS} days in the holding bin ran out", f"deleted, {human(r['size'])} back")
+        finally: flight_drop(mine)
     c.commit()
     if n: log(f"holding bin: {n} file(s) deleted by 'Delete all now', {human(b)} back" if everything else f"holding bin: {n} file(s) past {HOLD_DAYS} days deleted, {human(b)} back")
     return n, b
@@ -1915,20 +2006,23 @@ def ui_purge(c, sure, ids=None):
     if sure is not True: return 400, {"error": "this deletes every file in the holding bin for good; send sure=true to say you mean it"}
     if not isinstance(ids, list) or not all(type(i) is int for i in ids): return 400, {"error": SAY_PURGE_IDS}
     if SCANNING["on"]: return 409, {"error": "a scan is running; try again in a minute, so nothing is deleted while the scan reads the disk"}
-    listed = {i["id"] for i in holding(c)["items"]}   # QA round 6, MEDIUM-1: what the bin lists as the press comes in
-    shown = listed & set(ids)   # QA round 7, MEDIUM-1: and what the page showed; nothing else is deleted by it
-    if not listed: return 200, {"ok": True, "done": 0, "frees": 0, "frees_h": human(0), "left": 0, "note": "The holding bin is already empty."}
-    n, b = purge_holding(c, everything=True, only=shown) if shown else (0, 0); after = holding(c)["items"]; left = sum(1 for i in after if i["id"] in shown)
-    unseen = sum(1 for i in after if i["id"] in listed - shown); new = len(after) - left - unseen
-    note = f"Deleted {n} file{'s' if n != 1 else ''} from the holding bin for good. {human(b)} is free again." if n else "Nothing was deleted."
-    if left: note += f" {left} {'was' if left == 1 else 'were'} left alone; the reason is on each row."
-    if unseen:
-        one = unseen == 1
-        note += (f" {unseen} {'file' if one else 'files'} in the holding bin {'was' if one else 'were'} not on your page ({'it' if one else 'they'} came in after the page last loaded),"
-                 f" so {'it was' if one else 'they were'} not deleted and {'waits its' if one else 'wait their'} {HOLD_DAYS} days. Reload the page to see {'it' if one else 'them'}.")
-    if new: note += (f" {new} more {'file' if new == 1 else 'files'} came into the holding bin while it was emptied. {'It was' if new == 1 else 'They were'} not in the list you emptied,"
-                     f" so {'it was' if new == 1 else 'they were'} not deleted and {'waits its' if new == 1 else 'wait their'} {HOLD_DAYS} days.")
-    return 200, {"ok": True, "done": n, "frees": b, "frees_h": human(b), "left": left, "note": note}
+    if not PURGE_LOCK.acquire(blocking=False): return 409, {"error": SAY_PURGE_BUSY}   # QA round 8, LOW-5: one purge at a time; held from the first look at the list to the answer
+    try:
+        listed = {i["id"] for i in holding(c)["items"]}   # QA round 6, MEDIUM-1: what the bin lists as the press comes in
+        shown = listed & set(ids)   # QA round 7, MEDIUM-1: and what the page showed; nothing else is deleted by it
+        if not listed: return 200, {"ok": True, "done": 0, "frees": 0, "frees_h": human(0), "left": 0, "note": "The holding bin is already empty."}
+        n, b = purge_holding(c, everything=True, only=shown, wait=0) if shown else (0, 0); after = holding(c)["items"]; left = sum(1 for i in after if i["id"] in shown)
+        unseen = sum(1 for i in after if i["id"] in listed - shown); new = len(after) - left - unseen
+        note = f"Deleted {n} file{'s' if n != 1 else ''} from the holding bin for good. {human(b)} is free again." if n else "Nothing was deleted."
+        if left: note += f" {left} {'was' if left == 1 else 'were'} left alone; the reason is on each row."
+        if unseen:
+            one = unseen == 1
+            note += (f" {unseen} {'file' if one else 'files'} in the holding bin {'was' if one else 'were'} not on your page ({'it' if one else 'they'} came in after the page last loaded),"
+                     f" so {'it was' if one else 'they were'} not deleted and {'waits its' if one else 'wait their'} {HOLD_DAYS} days. Reload the page to see {'it' if one else 'them'}.")
+        if new: note += (f" {new} more {'file' if new == 1 else 'files'} came into the holding bin while it was emptied. {'It was' if new == 1 else 'They were'} not in the list you emptied,"
+                         f" so {'it was' if new == 1 else 'they were'} not deleted and {'waits its' if new == 1 else 'wait their'} {HOLD_DAYS} days.")
+        return 200, {"ok": True, "done": n, "frees": b, "frees_h": human(b), "left": left, "note": note}
+    finally: PURGE_LOCK.release()
 def holding(c, now=None):
     now = now or time.time(); out = []
     for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL ORDER BY at DESC").fetchall():
