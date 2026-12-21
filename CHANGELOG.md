@@ -2,6 +2,14 @@
 
 All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 
+## v0.9.0 — unreleased
+- Fix: "Delete all now" deletes only the files the holding bin listed when you pressed it. A file that came into the list during that press (a move cut short that the press finished, or a lost move found again) is no longer deleted with them; it stays in the holding bin and waits its days. The answer says how many came in.
+- Fix: a move into the holding bin that was cut short and finished later counts its days in the bin from the moment it is finished and shows in the list. Before, it kept the date the move began, so a move that stayed unfinished for longer than the holding time could be deleted the same day it first showed in the bin.
+- Fix: the staged update script (`docs/dedupearr-deploy.sh`) checks that `SCAN_WAIT`, `PROD_SCAN_MAX_AGE` and `MIN_FILES` are whole numbers only for `stage` and `update`, the two commands that use them. A wrong value there no longer blocks `rollback` or `run`.
+- Fix: when a move is refused and Dedupearr removes the empty folders it made in the holding bin, it no longer follows a folder that was swapped for a link, so it can never remove a folder outside the holding bin.
+- Fix: two presses on two files of the same folder at the same moment no longer get in each other's way. A press that is refused no longer removes the folder in the holding bin that the other press is about to put its file in, which made that other press fail with "No such file or directory".
+- Tests: `tests/safety.py` covers each fix in the app, with a mutant for each in the mutation check; `tests/deploy_fresh.py` covers the update script.
+
 ## v0.8.0 — unreleased
 - Fix: a file written over in place since the last scan (the same file, the same size, other content) is no longer moved to the holding bin; the row says it was written to and asks for a new scan.
 - Fix: a request the page never sends is refused as such instead of answering with an error of the app: Put back with a number no record can have, and a path holding half a character.

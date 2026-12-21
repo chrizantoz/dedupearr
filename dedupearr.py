@@ -1467,7 +1467,7 @@ def record_action(c, mode, kind, path, detail, result, undo=None):
 # #31: every helper a fix uses that touches the disk: stat, open, move, link, unlink, lock, delete. The fix, hold, relink, remove, Put back and
 # Delete all now requests hand each of them only a path that was first looked up in the scan's record (a file or verdict row, or the holding bin's
 # own held row) and taken from that row; tests/disk_paths.py walks every caller from those requests and fails otherwise, or when one is missing here
-DISK_HELPERS = ("os.stat", "os.lstat", "os.open", "open", "os.rename", "os.link", "os.remove", "os.rmdir", "os.mkdir", "os.makedirs", "os.listdir",
+DISK_HELPERS = ("os.stat", "os.lstat", "os.open", "os.close", "open", "os.rename", "os.link", "os.remove", "os.rmdir", "os.mkdir", "os.makedirs", "os.listdir",
                 "os.path.exists", "os.path.lexists", "os.path.getsize", "os.path.isdir", "os.path.realpath", "os.getxattr",
                 "lock_take", "lock_drop", "lock_holder", "_lock_marker", "_lock_read", "same_bytes", "tidy_holding")
 # ------------------------------------------------------------------- the lock shared with Auditarr (P3.5): one marker per file, in a folder both apps can see
@@ -1592,12 +1592,20 @@ def hold_file(c, path, kind, why, now=None, link_to=None):
     if (no := skip_refusal(path, link_to)): return 409, {"error": no}   # #38: by name, before the lock looks at the disk (#30)
     f = c.execute("SELECT path FROM file WHERE path=?", (path,)).fetchone()   # the lock looks at the disk too, so it only ever gets a path the scan recorded (CodeQL #13)
     if not f: return 409, {"error": "the last scan has no record of that file, so nothing was moved; scan again and look at the row once more"}
-    path = f["path"]; mine = tok = None
+    path = f["path"]; mine = tok = None; now = now or time.time()
     try: mine = flight_take([path]); tok = lock_take(path, "moving it to the holding bin")
     except FileBusy as e: flight_drop(mine); return 409, {"error": str(e)}
+    spot = bin_spot_take(os.path.dirname(hold_target(path, now)))   # QA round 6, LOW-3: the folder this move makes in the bin is not tidied away by another press
     try: return _hold_file(c, path, kind, why, now, link_to)
-    finally: lock_drop(tok); flight_drop(mine)
+    finally: bin_spot_drop(spot); lock_drop(tok); flight_drop(mine)
 MOVING = set()   # #47: held rows whose move this process is making right now; reconcile_holding never settles them under its feet
+BIN_SPOTS = []; BIN_SPOTS_LOCK = threading.Lock()   # QA round 6, LOW-3: (folder in the holding bin, thread) for each move under way, from before its folder is made until its file is in it
+def bin_spot_take(spot):
+    with BIN_SPOTS_LOCK: BIN_SPOTS.append((spot, threading.get_ident()))
+    return spot
+def bin_spot_drop(spot):
+    with BIN_SPOTS_LOCK:
+        if (spot, threading.get_ident()) in BIN_SPOTS: BIN_SPOTS.remove((spot, threading.get_ident()))
 def relink_tmp(orig, hid): return os.path.join(os.path.dirname(orig), f".dedupearr-relink-{hid}.tmp")   # the library's spare name, beside the download, for one step
 def _hold_file(c, path, kind, why, now=None, link_to=None):
     now = now or time.time()
@@ -1632,7 +1640,7 @@ def _hold_file(c, path, kind, why, now=None, link_to=None):
         return 500, {"error": f"the move failed, nothing was changed: {e.strerror or e}"}
     # #47: the record is written before the file moves, marked 'moving'. A process that dies, or a database that is busy, between the move and
     # its record can then never leave a file in the bin that nothing records (no Put back, never deleted): reconcile_holding finishes or undoes the step
-    row = {"orig": path, "held": dest, "dev": st.st_dev, "ino": st.st_ino, "link_ino": lt.st_ino if lt else None, "kind": kind, "made": set()}   # made: the steps on the disk this call itself took
+    row = {"orig": path, "held": dest, "dev": st.st_dev, "ino": st.st_ino, "link_ino": lt.st_ino if lt else None, "kind": kind, "at": now, "made": set()}   # made: the steps on the disk this call itself took
     try:
         if c.execute("SELECT 1 FROM held WHERE held=? AND restored IS NULL AND purged IS NULL AND (state IS NULL OR state='moving')", (dest,)).fetchone():   # another move, done or under way, owns that place in the bin
             return 409, {"error": "the holding bin already holds a file at that place; nothing was moved"}   # that move's folders: left as they are
@@ -1676,7 +1684,9 @@ def _settle(c, r, finish=True, say=True):
     orig, dest, copy, link = r["orig"], r["held"], r["ino"], r["link_ino"]; tmp = relink_tmp(orig, r["id"])
     if not (plain_way(orig) and plain_way(dest, held_top(orig, dest))):   # one of the two places is reached through a link now: nothing there is touched, the record stays
         note_error(f"holding bin: a move cut short was left alone for {orig}: a folder on the way to it or to its place in the bin is a link to another place"); return "lost"
-    done = ("UPDATE held SET state=NULL, note=? WHERE id=?", ("a move cut short (a restart or a busy database) was finished afterwards", r["id"])); gone = ("DELETE FROM held WHERE id=?", (r["id"],))
+    # QA round 6: a finished record's days in the bin count from now, as for a lost row found again: while it was 'moving' it was not in the
+    # holding bin's list and nobody could put it back, so it is never deleted the day it first shows there
+    done = ("UPDATE held SET state=NULL, note=?, at=? WHERE id=?", ("a move cut short (a restart or a busy database) was finished afterwards", max(r.get("at") or 0, time.time()), r["id"])); gone = ("DELETE FROM held WHERE id=?", (r["id"],))
     made = r.get("made")   # None: a record found after a restart, with only the disk and the other records to go by
     try: other = c.execute("SELECT 1 FROM held WHERE held=? AND id!=? AND restored IS NULL AND purged IS NULL AND (state IS NULL OR (state='moving' AND id<?))", (dest, r["id"], r["id"])).fetchone()
     except sqlite3.Error as e: _rollback(c); log(f"holding bin: could not look up who owns a place in the bin ({e}); the next start looks again"); return "lost"
@@ -1826,17 +1836,33 @@ def put_back_now(c, hid, was):
     except sqlite3.Error as e: _rollback(c); log(f"holding bin: {f['path']} was put back, but its row could not be written again ({e}); the next scan lists it")
     return code, obj
 def tidy_holding(d):
-    """Remove empty folders the holding bin made, never the bin itself."""
-    top = os.path.normpath(HOLDING_DIR)
-    while d and os.path.normpath(d).startswith(top + os.sep):
-        try: os.rmdir(d)
-        except OSError: return
-        d = os.path.dirname(d)
-def purge_holding(c, now=None, everything=False):
+    """Remove empty folders the holding bin made, never the bin itself. Never through a link (QA round 6, LOW-2): each folder on the way down
+    from the bin is opened without following one, so a folder inside the bin swapped for a link to another place stops the tidy there and
+    nothing outside the bin is removed. Never a folder that a move under way in another press is about to put its file in (LOW-3)."""
+    top = os.path.normpath(HOLDING_DIR); d = os.path.normpath(d) if d else ""; me = threading.get_ident()
+    with BIN_SPOTS_LOCK:
+        while d.startswith(top + os.sep):
+            if any(t != me and (s == d or s.startswith(d + os.sep)) for s, t in BIN_SPOTS): return   # LOW-3: that press made it, or is about to use it
+            names = os.path.relpath(d, top).split(os.sep)
+            try:
+                fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
+                try:
+                    for name in names[:-1]: nxt = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd); os.close(fd); fd = nxt   # a link on the way: refused here
+                    os.rmdir(names[-1], dir_fd=fd)   # rmdir never follows a link in the last name either
+                finally: os.close(fd)
+            except OSError: return
+            d = os.path.dirname(d)
+def purge_holding(c, now=None, everything=False, only=None):
     """Delete what has waited HOLD_DAYS in the holding bin, but only a file that is still the one that went in. Returns (files, bytes).
-    everything=True is 'Delete all now' on the Actions tab: every file in the bin goes at once, its days left or not."""
-    now = now or time.time(); n = b = 0; reconcile_holding(c)
+    everything=True is 'Delete all now' on the Actions tab: every file the bin listed when it was pressed goes at once, its days left or not.
+    only: the ids of the rows that list showed (ui_purge reads them first); without it, everything=True takes the rows listed right before the
+    reconcile below. A row that reconcile brings into the list (a move cut short, finished; a lost row found again) was not on it: it is not
+    deleted by this press and waits its days (QA round 6, MEDIUM-1)."""
+    now = now or time.time(); n = b = 0
+    if everything and only is None: only = {r["id"] for r in c.execute("SELECT id FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL")}
+    reconcile_holding(c)
     for r in c.execute("SELECT * FROM held WHERE restored IS NULL AND purged IS NULL AND state IS NULL AND at < ?", (now + 1 if everything else now - HOLD_DAYS * 86400,)).fetchall():
+        if only is not None and r["id"] not in only: continue   # MEDIUM-1: not in the list the press was made on
         if not plain_way(r["held"], held_top(r["orig"], r["held"])): c.execute("UPDATE held SET note=? WHERE id=?", ("left alone: a folder inside the holding bin is a link to another place", r["id"])); continue
         try: st = os.lstat(r["held"])
         except FileNotFoundError: c.execute("UPDATE held SET purged=?, note=? WHERE id=?", (now, "already gone from the bin", r["id"])); continue
@@ -1852,11 +1878,13 @@ def ui_purge(c, sure):
     """POST /api/purge: empty the holding bin now. This is the one button that deletes, so it needs sure=true and never runs beside a scan. Returns (code, obj)."""
     if sure is not True: return 400, {"error": "this deletes every file in the holding bin for good; send sure=true to say you mean it"}
     if SCANNING["on"]: return 409, {"error": "a scan is running; try again in a minute, so nothing is deleted while the scan reads the disk"}
-    waiting = len(holding(c)["items"])
-    if not waiting: return 200, {"ok": True, "done": 0, "frees": 0, "frees_h": human(0), "left": 0, "note": "The holding bin is already empty."}
-    n, b = purge_holding(c, everything=True); left = len(holding(c)["items"])
+    shown = {i["id"] for i in holding(c)["items"]}   # QA round 6, MEDIUM-1: what the bin lists as the press comes in; nothing else is deleted by it
+    if not shown: return 200, {"ok": True, "done": 0, "frees": 0, "frees_h": human(0), "left": 0, "note": "The holding bin is already empty."}
+    n, b = purge_holding(c, everything=True, only=shown); after = holding(c)["items"]; left = sum(1 for i in after if i["id"] in shown); new = len(after) - left
     note = f"Deleted {n} file{'s' if n != 1 else ''} from the holding bin for good. {human(b)} is free again." if n else "Nothing was deleted."
     if left: note += f" {left} {'was' if left == 1 else 'were'} left alone; the reason is on each row."
+    if new: note += (f" {new} more {'file' if new == 1 else 'files'} came into the holding bin while it was emptied. {'It was' if new == 1 else 'They were'} not in the list you emptied,"
+                     f" so {'it was' if new == 1 else 'they were'} not deleted and {'waits its' if new == 1 else 'wait their'} {HOLD_DAYS} days.")
     return 200, {"ok": True, "done": n, "frees": b, "frees_h": human(b), "left": left, "note": note}
 def holding(c, now=None):
     now = now or time.time(); out = []

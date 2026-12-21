@@ -8,6 +8,7 @@ waited for; one that does not finish in SCAN_WAIT is logged and the comparison g
 Runs the whole script against a fake Docker host (tests/deploy_harness.py).
 Run: python tests/deploy_fresh.py   (DEPLOY_SCRIPT=path tests another copy of the script)
 """
+import os
 from deploy_harness import BASE, SCRIPT, Checks, run, state
 
 check = Checks()
@@ -71,5 +72,17 @@ for name, value in (("PROD_SCAN_MAX_AGE", "2h"), ("SCAN_WAIT", "30m"), ("MIN_FIL
     check(len(notes) == 1 and name in str(notes[0]) and "not started" in str(notes[0]), f"{name}={value}: one phone message says so ({notes!r:.200})")
 p, w, notes, log, d = run(["update"], world(prod_scan_age=14 * 3600), env={"PROD_SCAN_MAX_AGE": "-1", "SCAN_WAIT": "0900", "MIN_FILES": "1"})
 check(p.returncode == 1 and prod_scans(w) == [] and "has to be" not in log and "AWAITING_IMPORT: vanished (72 -> 0)" in log, f"whole numbers, also a negative one or one with a leading zero, are taken as before (rc={p.returncode}, {log[:160]!r})")
+p, w, notes, log, d = run(["stage", "sha256:new"], world(), env={"SCAN_WAIT": "30m"})
+check(p.returncode == 2 and "the setting SCAN_WAIT is '30m'" in log and w["runs"] == [], f"stage alone stops the same way (rc={p.returncode}, {log[:160]!r})")
+
+# 10. QA round 6, LOW-1: those numbers are only used by stage and update. The way back from a bad update (rollback) and starting production (run)
+#     never stop over them; before, SCAN_WAIT=30m also refused the rollback with exit 2
+for name, value in (("SCAN_WAIT", "30m"), ("PROD_SCAN_MAX_AGE", "2h"), ("MIN_FILES", "many")):
+    p0, w0, _, _, d0 = run(["update"])   # an update that went live, so a previous image is written down
+    p, w, notes, log, d = run(["rollback"], {k: w0[k] for k in ("tags", "labels", "digests", "containers")}, env={name: value, "STATE": os.path.join(d0, "state")})
+    check(p0.returncode == 0 and p.returncode == 0 and w["containers"].get("dedupearr") == "sha256:old" and "has to be" not in log and [n["title"] for n in notes] == ["Dedupearr rolled back"],
+          f"{name}={value}: rollback still starts the previous image (rc={p.returncode}, {log[:160]!r})")
+    p, w, notes, log, d = run(["run", "sha256:new"], env={name: value})
+    check(p.returncode == 0 and w["containers"].get("dedupearr") == "sha256:new" and "has to be" not in log, f"{name}={value}: run still starts production (rc={p.returncode}, {log[:160]!r})")
 
 check.done()

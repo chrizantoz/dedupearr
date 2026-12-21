@@ -193,8 +193,10 @@ EOF
   case "$verdict" in PASS*) return 0 ;; *) return 1 ;; esac
 }
 # a setting that has to be a number and is not (SCAN_WAIT=30m, PROD_SCAN_MAX_AGE=2h) used to be skipped without a word: no wait, no fresh
-# production scan, and nothing in the log saying why. Now nothing is started and the log (and the phone message) names the setting
-for n in MIN_FILES SCAN_WAIT PROD_SCAN_MAX_AGE; do
+# production scan, and nothing in the log saying why. Now nothing is started and the log (and the phone message) names the setting.
+# Only stage and update use these numbers: run and rollback (the way back from a bad update) never stop over them (QA round 6, LOW-1)
+case "${1:-}" in stage|update) numbers="MIN_FILES SCAN_WAIT PROD_SCAN_MAX_AGE" ;; *) numbers="" ;; esac
+for n in $numbers; do
   [[ "${!n}" =~ ^-?[0-9]+$ ]] && continue
   case $n in MIN_FILES) unit="a whole number of files, for example 1" ;; SCAN_WAIT) unit="a whole number of seconds, for example 1800 for 30 minutes" ;; *) unit="a whole number of seconds, for example 7200 for 2 hours" ;; esac
   log "the setting $n is '${!n}', but it has to be $unit - nothing was started or changed"
