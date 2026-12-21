@@ -158,24 +158,24 @@ check("nothing above moved, deleted, hid or switched anything", os.path.exists(d
 c_ = d.db(); check("... and nothing was hidden", not c_.execute("SELECT 1 FROM ignored").fetchone()); c_.close()
 st, h, j = send("/api/restore", {"id": hid}, PAGE); check("no account: Put back from the page at home works", st == 200 and os.path.exists(orig) and not os.path.exists(dest), (st, j))
 hid2, dest2, _ = plant("Planted.Show.S01E02.mkv")
-st, h, j = send("/api/purge", {"sure": True}, PAGE); check("no account: Delete all now from the page at home works (JSON, from the address it came in on)", st == 200 and j.get("done") == 1 and not os.path.exists(dest2), (st, j))
+st, h, j = send("/api/purge", {"sure": True, "ids": [hid2]}, PAGE); check("no account: Delete all now from the page at home works (JSON, from the address it came in on)", st == 200 and j.get("done") == 1 and not os.path.exists(dest2), (st, j))
 st, h, j = send("/api/fix", {"path": "/nowhere.mkv"}, PAGE); check("no account: a fix from the page at home gets past the gate (and is answered about the file)", st == 404 and "not in the last scan" in j["error"], (st, j))
 st, h, j = send("/api/fix_all", {"paths": ["/nowhere.mkv"]}, PAGE); check("no account: 'Move all' from the page at home gets past the gate (and is answered about the fix mode)", st == 403 and "switched on" in j["error"], (st, j))
-st, h, j = send("/api/purge", {"sure": True}, {"Content-Type": "application/json; charset=utf-8"}); check("a script at home that sends JSON and names no page still works", st == 200 and "already empty" in j["note"], (st, j))
+st, h, j = send("/api/purge", {"sure": True, "ids": []}, {"Content-Type": "application/json; charset=utf-8"}); check("a script at home that sends JSON and names no page still works", st == 200 and "already empty" in j["note"], (st, j))
 st, h, j = send("/api/ignore", raw=b'["/x"]', headers=J); check("a JSON list instead of an object is refused in words, not a crash", st == 400 and "could not read" in j["error"], (st, j))
 st, h, j = send("/api/ignore", raw=b'{"path": ', headers=J); check("broken JSON is refused in words", st == 400 and "could not read" in j["error"], (st, j))
 st, h, j = send("/api/ignore", raw=b"{}", headers={**J, "Content-Length": str(64 * 1024 * 1024)}); check("a body larger than anything the page sends is refused without waiting for it", st == 400, (st, j))
 # with sign-in on: signed in through a domain, TRUST_PROXY_AUTH, the sign-in form and Sign out
 d.AUTH_USER, d.AUTH_PASSWORD = "owner", "correct horse battery"; ck = "dedupearr_s=" + d.session_cookie(); DOM = {**J, "X-Forwarded-For": "203.0.113.4", "Origin": "https://dedupearr.example.com"}
 st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com"}); check("sign-in on: a change through the domain without the cookie is asked to sign in", st == 401, (st, j))
-st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com", "Cookie": ck}); check("sign-in on: signed in through the domain, a change goes through", st == 200, (st, j))
+st, h, j = send("/api/purge", {"sure": True, "ids": []}, {**DOM, "Host": "dedupearr.example.com", "Cookie": ck}); check("sign-in on: signed in through the domain, a change goes through", st == 200, (st, j))
 st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck}); check("signed in, through a proxy that rewrites Host: refused, and the answer says what to set", st == 403 and "PUBLIC_URL" in j["error"] and re.search(r"page at https://dedupearr\.example\.com, not at", j["error"]), (st, j))
-st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck, "X-Forwarded-Host": "dedupearr.example.com"}); check("... unless the proxy says the address it was asked for", st == 200, (st, j))
-d.PUBLIC_URL = "https://dedupearr.example.com"; st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Cookie": ck}); d.PUBLIC_URL = ""; check("... or PUBLIC_URL names it", st == 200, (st, j))
+st, h, j = send("/api/purge", {"sure": True, "ids": []}, {**DOM, "Cookie": ck, "X-Forwarded-Host": "dedupearr.example.com"}); check("... unless the proxy says the address it was asked for", st == 200, (st, j))
+d.PUBLIC_URL = "https://dedupearr.example.com"; st, h, j = send("/api/purge", {"sure": True, "ids": []}, {**DOM, "Cookie": ck}); d.PUBLIC_URL = ""; check("... or PUBLIC_URL names it", st == 200, (st, j))
 st, h, j = send("/api/state", None, {"Host": "dedupearr.example.com"}, method="GET"); check("sign-in on: through a proxy on the same machine that adds no header, the API asks for a sign-in", st == 401, (st, j))
 st, h, j = send("/api/state", None, {"Host": "127.0.0.1", "Referer": "https://dedupearr.example.com/"}, method="GET"); check("... also when that proxy rewrites Host (the page's address gives it away)", st == 401, (st, j))
 st, h, j = send("/api/state", None, None, method="GET"); check("sign-in on: the container itself still gets in", st == 200 and j["auth"]["via"] == "local", st)
-d.TRUST_PROXY_AUTH = True; st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com", "Remote-User": "alice"}); d.TRUST_PROXY_AUTH = False
+d.TRUST_PROXY_AUTH = True; st, h, j = send("/api/purge", {"sure": True, "ids": []}, {**DOM, "Host": "dedupearr.example.com", "Remote-User": "alice"}); d.TRUST_PROXY_AUTH = False
 check("sign-in on, TRUST_PROXY_AUTH=1: the proxy's Remote-User may change things, as it may change the settings", st == 200, (st, j))
 d.AUTH_USER, d.AUTH_PASSWORD = "", ""; d.TRUST_PROXY_AUTH = True
 st, h, j = send("/api/purge", {"sure": True}, {**DOM, "Host": "dedupearr.example.com", "Remote-User": "alice"}); st2, h2, j2 = send("/api/settings", {"set": {"RECYCLE_DAYS": "7"}}, {**DOM, "Host": "dedupearr.example.com", "Remote-User": "alice"})

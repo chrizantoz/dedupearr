@@ -1597,14 +1597,17 @@ def hold_file(c, path, kind, why, now=None, link_to=None):
     except FileBusy as e: flight_drop(mine); return 409, {"error": str(e)}
     spot = bin_spot_take(os.path.dirname(hold_target(path, now)))   # QA round 6, LOW-3: the folder this move makes in the bin is not tidied away by another press
     try: return _hold_file(c, path, kind, why, now, link_to)
-    finally: bin_spot_drop(spot); lock_drop(tok); flight_drop(mine)
+    finally: lock_drop(tok); flight_drop(mine); bin_spot_drop(spot)   # QA round 7, LOW-2: the spot last, and dropping it never waits for a slow tidy, so neither keeps Auditarr's lock or the in-flight claim
 MOVING = set()   # #47: held rows whose move this process is making right now; reconcile_holding never settles them under its feet
 BIN_SPOTS = []; BIN_SPOTS_LOCK = threading.Lock()   # QA round 6, LOW-3: (folder in the holding bin, thread) for each move under way, from before its folder is made until its file is in it
+_SPOTS_GUARD = threading.Lock()   # QA round 7, LOW-2: BIN_SPOTS_LOCK is held by a tidy through all its disk calls and by a press taking its spot; the list itself is read and changed under this short guard
 def bin_spot_take(spot):
-    with BIN_SPOTS_LOCK: BIN_SPOTS.append((spot, threading.get_ident()))
+    spot = os.path.normpath(spot)   # QA round 7, LOW-1: tidy_holding compares normalised names; a HOLDING_DIR like /data//holding would never match otherwise
+    with BIN_SPOTS_LOCK, _SPOTS_GUARD: BIN_SPOTS.append((spot, threading.get_ident()))   # never between a tidy's look and its rmdir
     return spot
 def bin_spot_drop(spot):
-    with BIN_SPOTS_LOCK:
+    spot = os.path.normpath(spot)
+    with _SPOTS_GUARD:   # QA round 7, LOW-2: never waits for a slow tidy; a spot dropped while one runs only lets it remove a folder this press no longer needs
         if (spot, threading.get_ident()) in BIN_SPOTS: BIN_SPOTS.remove((spot, threading.get_ident()))
 def relink_tmp(orig, hid): return os.path.join(os.path.dirname(orig), f".dedupearr-relink-{hid}.tmp")   # the library's spare name, beside the download, for one step
 def _hold_file(c, path, kind, why, now=None, link_to=None):
@@ -1869,7 +1872,8 @@ def tidy_holding(d):
     top = os.path.normpath(HOLDING_DIR); d = os.path.normpath(d) if d else ""; me = threading.get_ident()
     with BIN_SPOTS_LOCK:
         while d.startswith(top + os.sep):
-            if any(t != me and (s == d or s.startswith(d + os.sep)) for s, t in BIN_SPOTS): return   # LOW-3: that press made it, or is about to use it
+            with _SPOTS_GUARD:   # QA round 7, LOW-2: the list itself under its own short guard, so a press that is done can drop its spot meanwhile
+                if any(t != me and (s == d or s.startswith(d + os.sep)) for s, t in BIN_SPOTS): return   # LOW-3: that press made it, or is about to use it
             names = os.path.relpath(d, top).split(os.sep)
             try:
                 fd = os.open(top, os.O_RDONLY | os.O_DIRECTORY)
@@ -1903,15 +1907,25 @@ def purge_holding(c, now=None, everything=False, only=None):
     c.commit()
     if n: log(f"holding bin: {n} file(s) deleted by 'Delete all now', {human(b)} back" if everything else f"holding bin: {n} file(s) past {HOLD_DAYS} days deleted, {human(b)} back")
     return n, b
-def ui_purge(c, sure):
-    """POST /api/purge: empty the holding bin now. This is the one button that deletes, so it needs sure=true and never runs beside a scan. Returns (code, obj)."""
+SAY_PURGE_IDS = "this page does not say which files it showed (a page from an older version, or a script), so nothing was deleted; reload the page and press Delete all now again"
+def ui_purge(c, sure, ids=None):
+    """POST /api/purge: empty the holding bin now. This is the one button that deletes, so it needs sure=true and never runs beside a scan. Returns (code, obj).
+    ids (QA round 7, MEDIUM-1): the rows the page showed when the person pressed; the page's list can be hours old. Only a row in that list and in
+    the bin's list as the press comes in is deleted. A request without them deletes nothing: the server cannot tell what the person saw."""
     if sure is not True: return 400, {"error": "this deletes every file in the holding bin for good; send sure=true to say you mean it"}
+    if not isinstance(ids, list) or not all(type(i) is int for i in ids): return 400, {"error": SAY_PURGE_IDS}
     if SCANNING["on"]: return 409, {"error": "a scan is running; try again in a minute, so nothing is deleted while the scan reads the disk"}
-    shown = {i["id"] for i in holding(c)["items"]}   # QA round 6, MEDIUM-1: what the bin lists as the press comes in; nothing else is deleted by it
-    if not shown: return 200, {"ok": True, "done": 0, "frees": 0, "frees_h": human(0), "left": 0, "note": "The holding bin is already empty."}
-    n, b = purge_holding(c, everything=True, only=shown); after = holding(c)["items"]; left = sum(1 for i in after if i["id"] in shown); new = len(after) - left
+    listed = {i["id"] for i in holding(c)["items"]}   # QA round 6, MEDIUM-1: what the bin lists as the press comes in
+    shown = listed & set(ids)   # QA round 7, MEDIUM-1: and what the page showed; nothing else is deleted by it
+    if not listed: return 200, {"ok": True, "done": 0, "frees": 0, "frees_h": human(0), "left": 0, "note": "The holding bin is already empty."}
+    n, b = purge_holding(c, everything=True, only=shown) if shown else (0, 0); after = holding(c)["items"]; left = sum(1 for i in after if i["id"] in shown)
+    unseen = sum(1 for i in after if i["id"] in listed - shown); new = len(after) - left - unseen
     note = f"Deleted {n} file{'s' if n != 1 else ''} from the holding bin for good. {human(b)} is free again." if n else "Nothing was deleted."
     if left: note += f" {left} {'was' if left == 1 else 'were'} left alone; the reason is on each row."
+    if unseen:
+        one = unseen == 1
+        note += (f" {unseen} {'file' if one else 'files'} in the holding bin {'was' if one else 'were'} not on your page ({'it' if one else 'they'} came in after the page last loaded),"
+                 f" so {'it was' if one else 'they were'} not deleted and {'waits its' if one else 'wait their'} {HOLD_DAYS} days. Reload the page to see {'it' if one else 'them'}.")
     if new: note += (f" {new} more {'file' if new == 1 else 'files'} came into the holding bin while it was emptied. {'It was' if new == 1 else 'They were'} not in the list you emptied,"
                      f" so {'it was' if new == 1 else 'they were'} not deleted and {'waits its' if new == 1 else 'wait their'} {HOLD_DAYS} days.")
     return 200, {"ok": True, "done": n, "frees": b, "frees_h": human(b), "left": left, "note": note}
@@ -3159,7 +3173,7 @@ class Handler(SimpleHTTPRequestHandler):
                 return self._json(code, obj)
             if p == "/api/purge":
                 c = db()
-                try: code, obj = ui_purge(c, body.get("sure"))
+                try: code, obj = ui_purge(c, body.get("sure"), body.get("ids"))
                 except Exception as e: note_error(f"emptying the holding bin failed: {e!r}"); return self._json(500, {"error": f"it stopped with an error and is written on the About tab: {e}"})
                 finally: c.close()
                 return self._json(code, obj)

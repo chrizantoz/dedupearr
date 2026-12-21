@@ -35,6 +35,7 @@ P["q_deep"] = fake_disk.blob(f"{DATA}/media/.trash/qa6-deep/inner/Cedar.Lamp.S01
 for n in (6, 7): P[f"q_pair{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa6-pair/Cedar.Lamp.S01E0{n}.720p.mkv", 2, f"cedar-lamp-{n}", mtime=old)   # LOW-3: two files in one folder, so one place in the bin
 for n in range(1, 8): P[f"m_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa7-{n}/Birch.Wharf.S01E0{n}.720p.mkv", 2, f"birch-wharf-{n}", mtime=old)   # QA round 7: a held file whose file number changes while it waits
 for n in (1, 2): P[f"m_lib{n}"] = fake_disk.blob(f"{DATA}/media/movies/Willow Kiln {n} (2018)/Willow.Kiln.{n}.2018.1080p.WEB.mkv", 4, f"willow-kiln-{n}", mtime=old); P[f"m_dl{n}"] = fake_disk.blob(f"{DATA}/torrents/misc-k{n}/Willow.Kiln.{n}.2018.1080p.WEB.mkv", 4, f"willow-kiln-{n}", mtime=old)   # and two pairs stored twice, for a relink
+for n in range(1, 5): P[f"p_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa7p-{n}/Hazel.Quay.S01E0{n}.720p.mkv", 2, f"hazel-quay-{n}", mtime=old)   # QA round 7: Delete all now from a page loaded earlier, and a move beside a slow tidy
 P["r_other_lib"] = fake_disk.blob(f"{DATA}/media/movies/Tin Bell (2021)/Tin.Bell.2021.1080p.WEB-ONE.mkv", 3, "tin-bell-one", mtime=old)   # another release of a library film, held by one torrent
 P["r_other_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-c/Tin.Bell.2021.1080p.BluRay.x264-TWO.mkv", 6, "tin-bell-two", mtime=old)
 P["r_two_lib"] = fake_disk.blob(f"{DATA}/media/movies/Quiet Lathe (2019)/Quiet.Lathe.2019.1080p.WEB.mkv", 9, "quiet-lathe", mtime=old)   # one film stored twice, nothing a client holds
@@ -393,7 +394,7 @@ os.utime(dest, (old, old))   # what made it unmatchable clears: the next look fi
 code4, obj4 = d.ui_fix(c, P["q_bin4"]); c.execute("UPDATE held SET state='moving' WHERE id=?", (obj4["held_id"],)); c.commit()   # and a move whose record a restart left 'moving'
 code2, obj2 = d.ui_fix(c, P["q_bin2"]); shown = {i["id"] for i in d.holding(c)["items"]}
 check("round 6: the list the press is made on has a normal held file, not the lost row and not the one still 'moving'", code2 == 200 and code4 == 200 and obj2["held_id"] in shown and hid not in shown and obj4["held_id"] not in shown, (code2, code4, shown))
-code, obj = d.ui_purge(c, True); r, r4 = row(hid), row(obj4["held_id"])
+code, obj = d.ui_purge(c, True, sorted(shown)); r, r4 = row(hid), row(obj4["held_id"])
 check("round 6: Delete all now deletes the files it listed", code == 200 and not os.path.exists(obj2["dest"]) and row(obj2["held_id"])["purged"], (code, obj))
 check("round 6: a lost row found again during that press is not deleted by it: back in the holding bin's list with all its days", os.path.isfile(dest) and r["purged"] is None and r["state"] is None and len(held_now(p)) == 1
       and held_now(p)[0]["days_left"] >= d.HOLD_DAYS - 0.1, (r, held_now(p)))
@@ -449,5 +450,50 @@ code2, obj2 = d.restore_held(c, hid); r = row(hid)
 check("round 7: on another disk number the library file's recorded number means nothing any more: Put back does not replace its second name, and says to move it away first",
       code == 200 and code2 == 409 and "something new" in obj2.get("error", "") and r["link_ino"] is None and os.lstat(p).st_ino == os.lstat(lib).st_ino and os.path.isfile(dest), (code, obj, code2, obj2, r))
 check("round 7: nothing else was deleted: the held files that were not the file, or could not be told for sure, are still on the disk", os.path.isfile(row(hid)["held"]) and len([x for x in birch() if "qa7-4" in x or "qa7-6" in x]) == 2, birch())
+
+# MEDIUM-1: Delete all now deletes only what the page showed; the page's list can be hours old (it reloads only after an action, or while a scan or fix runs)
+it = rescan(); s = socket.socket(); s.bind(("127.0.0.1", 0)); port3 = s.getsockname()[1]; s.close(); web = d.serve(port3, block=False)
+def purge(body):
+    try: r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port3}/api/purge", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST"), timeout=60); return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b"{}")
+ha, da = hold("p_bin1"); hb, db_ = hold("p_bin2"); page = [i["id"] for i in d.holding(c)["items"]]   # the page loads and shows the holding bin
+hc, dc = hold("p_bin3"); before = {i["id"] for i in d.holding(c)["items"]}   # then another tab, or the nightly scan, brings one more file into the bin; this page never showed it
+got = {n: purge(b) for n, b in (("no list", {"sure": True}), ("a word", {"sure": True, "ids": "all"}), ("true for an id", {"sure": True, "ids": [True]}), ("half a number", {"sure": True, "ids": [ha + 0.5]}))}
+check("round 7: Delete all now without the list the page showed (a page from before, a script) deletes nothing and asks to reload the page", all(v[0] == 400 and "reload the page" in v[1].get("error", "") for v in got.values())
+      and {i["id"] for i in d.holding(c)["items"]} == before and all(os.path.isfile(x) for x in (da, db_, dc)), got)
+code, obj = purge({"sure": True, "ids": page})
+check("round 7: with the list it showed, Delete all now deletes those files and not the one that came into the bin after the page loaded", code == 200 and not os.path.exists(da) and not os.path.exists(db_) and os.path.isfile(dc)
+      and row(hc)["purged"] is None and len(held_now(P["p_bin3"])) == 1, (code, obj))
+check("round 7: and the answer says the page had not shown that file, that it was not deleted and waits its days, and to reload the page", len(before - set(page)) == 1
+      and "1 file in the holding bin was not on your page" in obj.get("note", "") and "not deleted and waits its" in obj["note"] and "Reload the page" in obj["note"], obj)
+web.shutdown(); web.server_close()
+# LOW-1: the guard for a folder in the bin that another press is about to use also works when HOLDING_DIR is not written in its plain form
+real_bin = d.HOLDING_DIR; d.HOLDING_DIR = os.path.dirname(real_bin) + "//" + os.path.basename(real_bin)   # /data//.dedupearr-holding: moves work there, plain_way accepts it
+spot_raw = os.path.dirname(d.hold_target(f"{DATA}/media/.trash/qa7-low1/Hazel.Quay.S01E09.720p.mkv", time.time())); spot = os.path.normpath(spot_raw); os.makedirs(spot)
+took, done_ = threading.Event(), threading.Event()
+def other_press(): sp = d.bin_spot_take(spot_raw); took.set(); done_.wait(20); d.bin_spot_drop(sp)
+t = threading.Thread(target=other_press); t.start(); took.wait(20)
+try: d.tidy_holding(spot); kept = os.path.isdir(spot)
+finally: done_.set(); t.join(20); d.HOLDING_DIR = real_bin
+check("round 7: with HOLDING_DIR written as .../data//.dedupearr-holding, a tidy still leaves the folder another press is about to use (LOW-1)", kept and not d.BIN_SPOTS, (kept, d.BIN_SPOTS))
+d.tidy_holding(spot); check("round 7: and once that press is done, the tidy removes it", not os.path.exists(spot) and os.path.isdir(real_bin), spot)
+# LOW-2: a slow tidy holding the bin's list of folders in use does not keep a finished move's lock for Auditarr or its claim on the file
+p = P["p_bin4"]; real_rename = os.rename; moved = threading.Event(); gate = threading.Event(); ans = {}
+def rename_then_wait(a, b):
+    r = real_rename(a, b)
+    if a == p: moved.set(); gate.wait(20)   # the file is in the bin; the press goes on to let go of what it holds once the gate opens
+    return r
+def press_p():
+    cx = d.db()
+    try: ans["p"] = d.ui_fix(cx, p)
+    finally: cx.close()
+os.rename = rename_then_wait; tp = threading.Thread(target=press_p); tp.start(); moved.wait(20); freed = False
+d.BIN_SPOTS_LOCK.acquire()   # a slow tidy elsewhere (Delete all now over many files on disks spinning up) holds the list from here on
+try:
+    gate.set(); t0 = time.time()
+    while time.time() - t0 < 5 and not freed: freed = p not in d.IN_FLIGHT and not d._LOCKS; time.sleep(0.02)
+finally: d.BIN_SPOTS_LOCK.release(); os.rename = real_rename; tp.join(20)
+check("round 7: a finished move lets go of the lock Auditarr reads and of its claim on the file while a slow tidy still holds the bin's list (LOW-2)", freed, (freed, d.IN_FLIGHT, d._LOCKS))
+check("round 7: and the move itself went through, with nothing left claimed afterwards", ans.get("p", (0,))[0] == 200 and not os.path.exists(p) and not d.BIN_SPOTS and not d.IN_FLIGHT and not d._LOCKS, (ans.get("p"), d.BIN_SPOTS))
 
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

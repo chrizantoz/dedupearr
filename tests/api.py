@@ -82,7 +82,8 @@ check("the page never builds a CSS selector from a file path (#26: such a select
 r10 = post("/api/fix_all", {"paths": "nope"}); check("'Move all' needs a list of files, and says so", r10[0] == 400 and "which files" in str(r10[1]), r10)
 r11 = post("/api/fix_all", {"paths": ["/data/x.mkv"]}); check("'Move all' is refused in words while fixes are a dry run", r11[0] == 403 and "switched on" in str(r11[1]), r11)
 r12 = post("/api/purge", {}); check("'Delete all now' without sure=true is refused in words", r12[0] == 400 and "for good" in str(r12[1]), r12)
-r13 = post("/api/purge", {"sure": True}); check("'Delete all now' on an empty holding bin says it is already empty", r13[0] == 200 and "already empty" in str(r13[1]), r13)
+r14 = post("/api/purge", {"sure": True}); check("'Delete all now' without the list the page showed is refused in words that say to reload (QA round 7, MEDIUM-1)", r14[0] == 400 and "reload the page" in str(r14[1]), r14)
+r13 = post("/api/purge", {"sure": True, "ids": []}); check("'Delete all now' on an empty holding bin says it is already empty", r13[0] == 200 and "already empty" in str(r13[1]), r13)
 check("after a done fix, a page refresh that fails is not shown as a failed fix", "The page could not refresh itself just now" in _ui)
 # 2026-12-16: a change must be JSON from Dedupearr's own page. The page sends every change through post(), which says JSON; nothing else posts
 import re  # noqa: E402
