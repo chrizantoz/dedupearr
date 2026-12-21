@@ -62,4 +62,14 @@ src = open(SCRIPT).read().split("\nlog(){", 1)[0]
 check("PROD_SCAN_MAX_AGE=${PROD_SCAN_MAX_AGE:-7200}" in src and "empties held files whose holding time is over" in src and "0 = never" in src,
       "PROD_SCAN_MAX_AGE is in the script's list of settings: 2 hours, 0 = never, and that a scan empties held files whose time is over")
 
+# 9. a setting that has to be a number and is not (QA round 4, LOW-8): nothing is started, and the log and the phone message name the setting.
+#    Before, PROD_SCAN_MAX_AGE=2h meant production was never scanned first, and SCAN_WAIT=30m that neither scan was waited for; no line said why
+for name, value in (("PROD_SCAN_MAX_AGE", "2h"), ("SCAN_WAIT", "30m"), ("MIN_FILES", "many")):
+    p, w, notes, log, d = run(["update"], world(prod_scan_age=14 * 3600), env={name: value, "NTFY": "http://ntfy.invalid/topic"})
+    check(p.returncode == 2 and f"the setting {name} is '{value}', but it has to be a whole number" in log and "nothing was started or changed" in log, f"{name}={value}: the update stops and the log names the setting (rc={p.returncode}, {log[:160]!r})")
+    check(w.get("scans", []) == [] and w["runs"] == [] and w["containers"] == {"dedupearr": "sha256:old"} and "vanished" not in log and "did not finish" not in log, f"{name}={value}: nothing was scanned, staged or replaced")
+    check(len(notes) == 1 and name in str(notes[0]) and "not started" in str(notes[0]), f"{name}={value}: one phone message says so ({notes!r:.200})")
+p, w, notes, log, d = run(["update"], world(prod_scan_age=14 * 3600), env={"PROD_SCAN_MAX_AGE": "-1", "SCAN_WAIT": "0900", "MIN_FILES": "1"})
+check(p.returncode == 1 and prod_scans(w) == [] and "has to be" not in log and "AWAITING_IMPORT: vanished (72 -> 0)" in log, f"whole numbers, also a negative one or one with a leading zero, are taken as before (rc={p.returncode}, {log[:160]!r})")
+
 check.done()

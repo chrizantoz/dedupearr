@@ -192,6 +192,15 @@ EOF
   VERDICT="$verdict"; log "staging $img -> $verdict | page bot: $bot"
   case "$verdict" in PASS*) return 0 ;; *) return 1 ;; esac
 }
+# a setting that has to be a number and is not (SCAN_WAIT=30m, PROD_SCAN_MAX_AGE=2h) used to be skipped without a word: no wait, no fresh
+# production scan, and nothing in the log saying why. Now nothing is started and the log (and the phone message) names the setting
+for n in MIN_FILES SCAN_WAIT PROD_SCAN_MAX_AGE; do
+  [[ "${!n}" =~ ^-?[0-9]+$ ]] && continue
+  case $n in MIN_FILES) unit="a whole number of files, for example 1" ;; SCAN_WAIT) unit="a whole number of seconds, for example 1800 for 30 minutes" ;; *) unit="a whole number of seconds, for example 7200 for 2 hours" ;; esac
+  log "the setting $n is '${!n}', but it has to be $unit - nothing was started or changed"
+  notify "Dedupearr update not started" "The setting $n is '${!n}', but it has to be $unit. Nothing was started or changed; correct it in the settings file of the update script." high
+  exit 2
+done
 # one deploy at a time: two crons calling update together must not race each other through rm/run
 exec 9>"$LOCK"; flock -w 3600 9 || { log "another deploy is running - giving up after an hour"; exit 1; }
 case "${1:-}" in
