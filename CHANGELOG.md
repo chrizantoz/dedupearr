@@ -16,7 +16,7 @@ All dates 2026. Image: `ghcr.io/chrizantoz/dedupearr`.
 - Change (NEX-1184): a file in the holding bin can be known again by its size and date after its file number changed. Each time that happens, the log says so in one line, with the file's place and its old and new disk and file number. The About tab says how many held files were known again this way. The count is kept over restarts, and nothing is said while it is 0. A file of the same size and date at another place in the bin is never taken for the held file. Neither is a file with a new number and another date at its own place.
 - Tests: `tests/safety.py` covers each fix in the app, with a mutant for each in the mutation check; `tests/deploy_fresh.py` covers the update script.
 
-## v0.8.0 — unreleased
+## v0.8.0 — 2026-12-23
 - Fix: a file written over in place since the last scan (the same file, the same size, other content) is no longer moved to the holding bin; the row says it was written to and asks for a new scan.
 - Fix: a request the page never sends is refused as such instead of answering with an error of the app: Put back with a number no record can have, and a path holding half a character.
 - Fix: three states of the disk with a plain cause are now refused in plain words instead of an error with the system's own words. Put back when the file's old folder is a file now; a holding bin that sits in another folder given to the container than the file (two mounts of one disk); making two copies one file in a download folder that cannot be written to. Nothing is moved in any of them.
