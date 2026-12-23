@@ -30,6 +30,13 @@ OUT = os.path.join(TMP, "outside"); os.makedirs(OUT)   # a folder the scan never
 # files for the small findings of QA round 4 (LOW-1 to LOW-7); made-up titles
 for n in (1, 2, 3, 4): P[f"r_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/round-{n}/Amber.Ferry.S01E0{n}.720p.mkv", 2, f"amber-ferry-{n}", mtime=old)
 for n in (1, 2, 3, 4, 5, 6): P[f"l_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/lost-{n}/Moss.Signal.S01E0{n}.720p.mkv", 2, f"moss-signal-{n}", mtime=old)   # LOW-2: one per way a move cut short can be found again
+for n in (1, 2, 3, 4): P[f"q_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa6-{n}/Cedar.Lamp.S01E0{n}.720p.mkv", 2, f"cedar-lamp-{n}", mtime=old)   # QA round 6: Delete all now and a move finished late
+P["q_deep"] = fake_disk.blob(f"{DATA}/media/.trash/qa6-deep/inner/Cedar.Lamp.S01E05.720p.mkv", 2, "cedar-lamp-5", mtime=old)   # LOW-2: one folder deeper, so a folder on its way in the bin can become a link
+for n in (6, 7): P[f"q_pair{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa6-pair/Cedar.Lamp.S01E0{n}.720p.mkv", 2, f"cedar-lamp-{n}", mtime=old)   # LOW-3: two files in one folder, so one place in the bin
+for n in range(1, 8): P[f"m_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa7-{n}/Birch.Wharf.S01E0{n}.720p.mkv", 2, f"birch-wharf-{n}", mtime=old)   # QA round 7: a held file whose file number changes while it waits
+for n in (1, 2): P[f"m_lib{n}"] = fake_disk.blob(f"{DATA}/media/movies/Willow Kiln {n} (2018)/Willow.Kiln.{n}.2018.1080p.WEB.mkv", 4, f"willow-kiln-{n}", mtime=old); P[f"m_dl{n}"] = fake_disk.blob(f"{DATA}/torrents/misc-k{n}/Willow.Kiln.{n}.2018.1080p.WEB.mkv", 4, f"willow-kiln-{n}", mtime=old)   # and two pairs stored twice, for a relink
+for n in range(1, 5): P[f"p_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/qa7p-{n}/Hazel.Quay.S01E0{n}.720p.mkv", 2, f"hazel-quay-{n}", mtime=old)   # QA round 7: Delete all now from a page loaded earlier, and a move beside a slow tidy
+for n in (1, 2, 3): P[f"n_bin{n}"] = fake_disk.blob(f"{DATA}/media/.trash/nex1184-{n}/Reed.Bay.S01E0{n}.720p.mkv", 2, f"reed-bay-{n}", mtime=old)   # NEX-1184: the conditions on matching a held file by its size and date
 P["r_other_lib"] = fake_disk.blob(f"{DATA}/media/movies/Tin Bell (2021)/Tin.Bell.2021.1080p.WEB-ONE.mkv", 3, "tin-bell-one", mtime=old)   # another release of a library film, held by one torrent
 P["r_other_dl"] = fake_disk.blob(f"{DATA}/torrents/misc-c/Tin.Bell.2021.1080p.BluRay.x264-TWO.mkv", 6, "tin-bell-two", mtime=old)
 P["r_two_lib"] = fake_disk.blob(f"{DATA}/media/movies/Quiet Lathe (2019)/Quiet.Lathe.2019.1080p.WEB.mkv", 9, "quiet-lathe", mtime=old)   # one film stored twice, nothing a client holds
@@ -42,6 +49,7 @@ world["deluge"] += [{"id": "saltpack", "name": "Salt.Meadow.S01.1080p.WEB-GRP", 
                      "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "tv"},
                     {"id": "tinbell", "name": "Tin.Bell.2021.1080p.BluRay.x264-TWO", "save_path": os.path.join(DATA, "torrents", "misc-c"), "files": [os.path.basename(P["r_other_dl"])], "state": "Seeding", "ratio": 2.5, "seeding_time": 30 * 86400, "label": "movies"}]
 world["plex"]["sections"][0]["items"] += [{"title": "Tin Bell (2021)", "media": [[P["r_other_lib"]]]}, {"title": "Quiet Lathe (2019)", "media": [[P["r_two_lib"]]]}]
+world["plex"]["sections"][0]["items"] += [{"title": f"Willow Kiln {n} (2018)", "media": [[P[f"m_lib{n}"]]]} for n in (1, 2)]
 world["roots"]["sonarr"].append(f"{DATA}/shelf")
 world["series"] += [{"id": 801, "title": "Trash", "seriesType": "standard", "path": f"{DATA}/media/tv/Trash"}, {"id": 802, "title": "Complete", "seriesType": "standard", "path": f"{DATA}/media/tv/Complete"},
                     {"id": 803, "title": "Downloads", "seriesType": "standard", "path": f"{DATA}/shelf/Downloads"}]
@@ -338,5 +346,188 @@ got = {path: send(path, raw) for path, raw in (("/api/fix", b'{"path": "\\ud800"
 check("small: a path holding half a character is refused as a request Dedupearr could not read, on every address that takes a path", all(a[0] == 400 and "could not read that request" in a[1].get("error", "") for a in got.values()), got)
 check("small: and a plain request still gets its plain answer", send("/api/restore", b'{"id": 999999}')[0] == 404 and send("/api/unignore", b'{"path": "/data/x.mkv"}')[0] == 200)
 web.shutdown(); web.server_close()
+
+# ---------------------------------------------------------------- QA round 6: Delete all now, a move finished late, and the holding bin's own folders
+it = rescan(); Q = ("q_bin1", "q_bin2", "q_bin3", "q_bin4", "q_deep", "q_pair6", "q_pair7")
+check("round 6: the planted rows are old recycle-bin files, each offered its fix", all(it[P[k]]["code"] == "BIN_OLD" and it[P[k]]["fixable"] for k in Q), {k: it[P[k]]["code"] for k in Q})
+# LOW-2: a move refused because a folder inside the bin became a link (between the first look and the move) tidies nothing outside the bin
+p = P["q_deep"]; spot = os.path.dirname(d.hold_target(p, time.time())); mid = os.path.dirname(spot); away = os.path.join(OUT, "round6"); os.makedirs(os.path.join(away, "inner"))   # an empty folder outside the bin
+real_mk = os.makedirs
+def swap_then_make(path, *a, **k):
+    if path == spot: real_mk(os.path.dirname(mid), exist_ok=True); os.symlink(away, mid)   # right before the move makes its folder, the folder above it in the bin becomes a link out
+    return real_mk(path, *a, **k)
+os.makedirs = swap_then_make
+try: code, obj = d.ui_fix(c, p)
+finally: os.makedirs = real_mk
+check("round 6: a move refused because a folder inside the holding bin became a link removes no folder outside the bin on its way out", code == 409 and "link" in obj.get("error", "") and os.path.isdir(os.path.join(away, "inner")) and os.path.exists(p), (code, obj, tree(away)))
+os.remove(mid); code, obj = d.ui_fix(c, p)
+check("round 6: with the link gone the same press goes through, and Put back returns the file", code == 200 and d.restore_held(c, obj["held_id"])[0] == 200 and os.path.exists(p), (code, obj))
+# LOW-3: two presses on two files of one folder put them in one folder of the bin; a press that is refused does not remove that folder under the other
+pa, pb = P["q_pair6"], P["q_pair7"]; spot = os.path.dirname(d.hold_target(pb, time.time())); real_rename = os.rename; inside = threading.Event(); gate = threading.Event(); ans = {}
+def rename_slowly(a, b):
+    if a == pb: inside.set(); gate.wait(20)   # press B has made its folder in the bin and stops right before its file moves
+    return real_rename(a, b)
+def press_b():
+    cx = d.db()
+    try: ans["b"] = d.ui_fix(cx, pb)
+    finally: cx.close()
+class Busy:   # press A's connection: the database is busy when A writes its record, so A is refused after it found its folder in the bin
+    def __init__(s, c): s.c = c
+    def execute(s, sql, *a):
+        if sql.startswith("INSERT INTO held"): raise d.sqlite3.OperationalError("database is locked")
+        return s.c.execute(sql, *a)
+    def __getattr__(s, k): return getattr(s.c, k)
+os.rename = rename_slowly; tb = threading.Thread(target=press_b); tb.start(); inside.wait(20)
+try: ans["a"] = d.ui_fix(Busy(c), pa); kept = os.path.isdir(spot)
+finally: gate.set(); tb.join(20); os.rename = real_rename
+check("round 6: a press refused beside another press does not remove the folder in the holding bin the other is about to use", ans["a"][0] == 503 and kept and os.path.exists(pa), (ans.get("a"), kept))
+check("round 6: and the other press goes through, never a 500: its file is in the holding bin and Put back returns it", ans.get("b", (0,))[0] == 200 and not os.path.exists(pb) and d.restore_held(c, ans["b"][1]["held_id"])[0] == 200 and os.path.exists(pb), ans.get("b"))
+check("round 6: nothing is left claimed afterwards", not getattr(d, "BIN_SPOTS", []) and not d.IN_FLIGHT and not d._LOCKS, (getattr(d, "BIN_SPOTS", None), d.IN_FLIGHT, d._LOCKS))
+# a move cut short that stayed 'moving' for a long time (a link on the way, a disk or database that did not answer at each look) and is finished now
+it = rescan(); p = P["q_bin3"]; code, obj = d.ui_fix(c, p); hid, dest = obj["held_id"], obj["dest"]
+c.execute("UPDATE held SET state='moving', at=? WHERE id=?", (time.time() - 400 * 86400, hid)); c.commit(); gone = d.purge_holding(c); r = row(hid); h = held_now(p)
+check("round 6: a move cut short that is finished 400 days after it began is not deleted the day it first shows in the holding bin; its days count from then",
+      code == 200 and os.path.isfile(dest) and r["purged"] is None and r["state"] is None and r["at"] >= time.time() - 60 and len(h) == 1 and h[0]["days_left"] >= d.HOLD_DAYS - 0.1, (gone, r, h))
+# MEDIUM-1: Delete all now deletes what the bin listed when it was pressed, nothing that comes into that list during the press
+p = P["q_bin1"]; hid, dest = cut_short("q_bin1"); os.utime(dest, (now, now)); out = d.reconcile_holding(c)   # its file cannot be matched just now (another date than the record): lost
+check("round 6: the planted move cut short is lost for now, so it is not in the holding bin's list", out == {"lost": 1} and row(hid)["state"] == "lost" and not held_now(p), (out, row(hid)))
+os.utime(dest, (old, old))   # what made it unmatchable clears: the next look finds it
+code4, obj4 = d.ui_fix(c, P["q_bin4"]); c.execute("UPDATE held SET state='moving' WHERE id=?", (obj4["held_id"],)); c.commit()   # and a move whose record a restart left 'moving'
+code2, obj2 = d.ui_fix(c, P["q_bin2"]); shown = {i["id"] for i in d.holding(c)["items"]}
+check("round 6: the list the press is made on has a normal held file, not the lost row and not the one still 'moving'", code2 == 200 and code4 == 200 and obj2["held_id"] in shown and hid not in shown and obj4["held_id"] not in shown, (code2, code4, shown))
+code, obj = d.ui_purge(c, True, sorted(shown)); r, r4 = row(hid), row(obj4["held_id"])
+check("round 6: Delete all now deletes the files it listed", code == 200 and not os.path.exists(obj2["dest"]) and row(obj2["held_id"])["purged"], (code, obj))
+check("round 6: a lost row found again during that press is not deleted by it: back in the holding bin's list with all its days", os.path.isfile(dest) and r["purged"] is None and r["state"] is None and len(held_now(p)) == 1
+      and held_now(p)[0]["days_left"] >= d.HOLD_DAYS - 0.1, (r, held_now(p)))
+check("round 6: nor is a move cut short that the press itself finished", os.path.isfile(obj4["dest"]) and r4["purged"] is None and r4["state"] is None and len(held_now(P["q_bin4"])) == 1, r4)
+check("round 6: and the answer says two files came in while the bin was emptied and wait their days", obj["left"] == 0 and "2 more files came into the holding bin while it was emptied" in obj["note"] and "not deleted" in obj["note"], obj)
+
+# ---------------------------------------------------------------- QA round 7: a held file whose file number changed while it waited (the mover taking the bin between cache and array, or a remount)
+it = rescan(); MK = [f"m_bin{n}" for n in range(1, 8)]; birch = lambda: sorted(x for x in tree(TMP) if "Birch.Wharf" in x and x.endswith(".mkv"))
+check("round 7: the planted rows are old recycle-bin files and pairs stored twice, each offered its fix", all(it[P[k]]["code"] == "BIN_OLD" and it[P[k]]["fixable"] for k in MK) and all(it[P[f"m_dl{n}"]]["fix_kind"] == "relink" for n in (1, 2)),
+      ({k: it[P[k]]["code"] for k in MK}, [it[P[f"m_dl{n}"]]["fix_kind"] for n in (1, 2)]))
+def renumber(dest):
+    """The file in the bin gets a new file number with its size and dates kept, as the mover or a remount can do: a copy takes its name. -> its new lstat"""
+    shutil.copy2(dest, dest + ".mover"); os.rename(dest + ".mover", dest); return os.lstat(dest)
+def hold(k): code, obj = d.ui_fix(c, P[k]); return obj["held_id"], obj["dest"]
+def past_days(hid): c.execute("UPDATE held SET at=? WHERE id=?", (time.time() - 400 * 86400, hid)); c.commit()
+def unsure(q): return [h["text"] for h in d.about(c)["health"] if h["level"] == "warn" and "needs a look" in h["text"] and q in h["text"]]
+UNSURE = "cannot tell for sure"; OTHER = "left alone: not the file that went in"
+p = P["m_bin1"]; hid, dest = hold("m_bin1"); ino0 = os.lstat(dest).st_ino; st = renumber(dest); code, obj = d.restore_held(c, hid)
+check("round 7: a held file whose file number changed while it waited, with its recorded size and date, is put back", st.st_ino != ino0 and code == 200 and os.path.isfile(p) and not os.path.exists(dest) and os.lstat(p).st_ino == st.st_ino
+      and "its place in the holding bin only" not in obj.get("note", ""), (code, obj))
+p = P["m_bin2"]; hid, dest = hold("m_bin2"); renumber(dest); past_days(hid); gone = d.purge_holding(c); r = row(hid)
+check("round 7: and once its days are over the purge deletes it instead of leaving it in the bin for ever", not os.path.exists(dest) and not os.path.exists(p) and r["purged"] is not None, (gone, r))
+p = P["m_bin3"]; hid, dest = hold("m_bin3"); st = renumber(dest); c.execute("UPDATE held SET dev=dev+1 WHERE id=?", (hid,)); c.commit()   # a remount: another disk number too
+os.makedirs(os.path.dirname(p), exist_ok=True); open(p, "w").close(); code, obj = d.restore_held(c, hid); r = row(hid)   # something new at its old place
+check("round 7: a file matched by its size and date gives its row the new disk and file number, so the next look is by number again", code == 409 and "something new" in obj.get("error", "") and (r["dev"], r["ino"]) == (st.st_dev, st.st_ino) and os.path.isfile(dest), (code, obj, r))
+os.remove(p); code, obj = d.restore_held(c, hid)
+check("round 7: with its old place free again, Put back returns it", code == 200 and os.path.isfile(p) and os.lstat(p).st_ino == st.st_ino, (code, obj))
+p = P["m_bin4"]; hid, dest = hold("m_bin4"); mt = os.lstat(dest).st_mtime_ns; renumber(dest); os.utime(dest, (now, now)); past_days(hid); code, obj = d.restore_held(c, hid); d.purge_holding(c); r = row(hid)
+check("round 7: a new file number and another date is not the held file: Put back refuses it and the purge leaves it", code == 409 and "not the one that went in" in obj.get("error", "") and os.path.isfile(dest) and r["purged"] is None and r["note"] == OTHER and not os.path.exists(p), (code, obj, r))
+with open(dest, "ab") as fh: fh.write(b"longer than the record")
+os.utime(dest, ns=(mt, mt)); code, obj = d.restore_held(c, hid); d.purge_holding(c); r = row(hid)   # the recorded date again, another size
+check("round 7: nor is a new file number with the recorded date and another size", code == 409 and "not the one that went in" in obj.get("error", "") and os.path.isfile(dest) and r["purged"] is None and r["note"] == OTHER and not os.path.exists(p), (code, obj, r))
+p = P["m_bin5"]; hid, dest = hold("m_bin5"); c.execute("UPDATE held SET mtime=NULL WHERE id=?", (hid,)); c.commit(); st = renumber(dest); past_days(hid)   # a record from before the date was written down
+gone = d.purge_holding(c); gone2 = d.purge_holding(c, everything=True, only={hid}); r = row(hid); txt = unsure(p)
+check("round 7: on a record from before the date was written down, a new file number is never deleted on the size alone: not when its days are over, not by Delete all now",
+      os.path.isfile(dest) and r["purged"] is None and UNSURE in (r["note"] or "") and r["ino"] != st.st_ino and any(h["id"] == hid and UNSURE in h["note"] for h in d.holding(c)["items"]), (gone, gone2, r))
+check("round 7: it is listed on the About tab as needing a look, with both places and what a person can do", len(txt) == 1 and dest in txt[0] and "Its old place: " + p in txt[0] and "Put back" in txt[0] and "by hand" in txt[0] and txt[0].endswith("."), txt)
+code, obj = d.restore_held(c, hid)
+check("round 7: Put back still returns it, says it was known by its size and its place in the holding bin only, and the About line goes", code == 200 and os.path.isfile(p) and not os.path.exists(dest) and os.lstat(p).st_ino == st.st_ino
+      and "known by its size and its place in the holding bin only" in obj.get("note", "") and obj["note"].endswith(".") and not unsure(p), (code, obj, unsure(p)))
+p = P["m_bin6"]; hid, dest = hold("m_bin6"); c.execute("UPDATE held SET mtime=NULL WHERE id=?", (hid,)); c.commit(); renumber(dest); past_days(hid)
+with open(dest, "ab") as fh: fh.write(b"longer than the record")
+code, obj = d.restore_held(c, hid); d.purge_holding(c); r = row(hid)
+check("round 7: on such a record a new file number with another size is refused by Put back and left by the purge as not the file that went in", code == 409 and "not the one that went in" in obj.get("error", "") and os.path.isfile(dest) and r["purged"] is None and r["note"] == OTHER and not unsure(p), (code, obj, r))
+p = P["m_bin7"]; hid, dest = hold("m_bin7"); c.execute("UPDATE held SET mtime=NULL WHERE id=?", (hid,)); c.commit(); past_days(hid); gone = d.purge_holding(c); r = row(hid)
+check("round 7: a record from before the date whose file kept its number is deleted when its days are over, as before", not os.path.exists(dest) and r["purged"] is not None, (gone, r))
+# a relink: the copy waits in the bin and the library file has a second name at the old place
+p, lib = P["m_dl1"], P["m_lib1"]; code, obj = d.ui_fix(c, p); hid, dest = obj["held_id"], obj["dest"]; st = renumber(dest); code2, obj2 = d.restore_held(c, hid)   # the mover: the same disk number, a new file number
+check("round 7: after a relink, a copy whose file number changed on the same disk is swapped back in by Put back, and the library file is a single name again",
+      code == 200 and code2 == 200 and os.lstat(p).st_ino == st.st_ino and os.lstat(lib).st_nlink == 1 and not os.path.exists(dest), (code, obj, code2, obj2))
+p, lib = P["m_dl2"], P["m_lib2"]; code, obj = d.ui_fix(c, p); hid, dest = obj["held_id"], obj["dest"]; renumber(dest); c.execute("UPDATE held SET dev=dev+1 WHERE id=?", (hid,)); c.commit()   # a remount
+code2, obj2 = d.restore_held(c, hid); r = row(hid)
+check("round 7: on another disk number the library file's recorded number means nothing any more: Put back does not replace its second name, and says to move it away first",
+      code == 200 and code2 == 409 and "something new" in obj2.get("error", "") and r["link_ino"] is None and os.lstat(p).st_ino == os.lstat(lib).st_ino and os.path.isfile(dest), (code, obj, code2, obj2, r))
+check("round 7: nothing else was deleted: the held files that were not the file, or could not be told for sure, are still on the disk", os.path.isfile(row(hid)["held"]) and len([x for x in birch() if "qa7-4" in x or "qa7-6" in x]) == 2, birch())
+
+# MEDIUM-1: Delete all now deletes only what the page showed; the page's list can be hours old (it reloads only after an action, or while a scan or fix runs)
+it = rescan(); s = socket.socket(); s.bind(("127.0.0.1", 0)); port3 = s.getsockname()[1]; s.close(); web = d.serve(port3, block=False)
+def purge(body):
+    try: r = urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port3}/api/purge", data=json.dumps(body).encode(), headers={"Content-Type": "application/json"}, method="POST"), timeout=60); return r.status, json.loads(r.read())
+    except urllib.error.HTTPError as e: return e.code, json.loads(e.read() or b"{}")
+ha, da = hold("p_bin1"); hb, db_ = hold("p_bin2"); page = [i["id"] for i in d.holding(c)["items"]]   # the page loads and shows the holding bin
+hc, dc = hold("p_bin3"); before = {i["id"] for i in d.holding(c)["items"]}   # then another tab, or the nightly scan, brings one more file into the bin; this page never showed it
+got = {n: purge(b) for n, b in (("no list", {"sure": True}), ("a word", {"sure": True, "ids": "all"}), ("true for an id", {"sure": True, "ids": [True]}), ("half a number", {"sure": True, "ids": [ha + 0.5]}))}
+check("round 7: Delete all now without the list the page showed (a page from before, a script) deletes nothing and asks to reload the page", all(v[0] == 400 and "reload the page" in v[1].get("error", "") for v in got.values())
+      and {i["id"] for i in d.holding(c)["items"]} == before and all(os.path.isfile(x) for x in (da, db_, dc)), got)
+code, obj = purge({"sure": True, "ids": page})
+check("round 7: with the list it showed, Delete all now deletes those files and not the one that came into the bin after the page loaded", code == 200 and not os.path.exists(da) and not os.path.exists(db_) and os.path.isfile(dc)
+      and row(hc)["purged"] is None and len(held_now(P["p_bin3"])) == 1, (code, obj))
+check("round 7: and the answer says the page had not shown that file, that it was not deleted and waits its days, and to reload the page", len(before - set(page)) == 1
+      and "1 file in the holding bin was not on your page" in obj.get("note", "") and "not deleted and waits its" in obj["note"] and "Reload the page" in obj["note"], obj)
+web.shutdown(); web.server_close()
+# LOW-1: the guard for a folder in the bin that another press is about to use also works when HOLDING_DIR is not written in its plain form
+real_bin = d.HOLDING_DIR; d.HOLDING_DIR = os.path.dirname(real_bin) + "//" + os.path.basename(real_bin)   # /data//.dedupearr-holding: moves work there, plain_way accepts it
+spot_raw = os.path.dirname(d.hold_target(f"{DATA}/media/.trash/qa7-low1/Hazel.Quay.S01E09.720p.mkv", time.time())); spot = os.path.normpath(spot_raw); os.makedirs(spot)
+took, done_ = threading.Event(), threading.Event()
+def other_press(): sp = d.bin_spot_take(spot_raw); took.set(); done_.wait(20); d.bin_spot_drop(sp)
+t = threading.Thread(target=other_press); t.start(); took.wait(20)
+try: d.tidy_holding(spot); kept = os.path.isdir(spot)
+finally: done_.set(); t.join(20); d.HOLDING_DIR = real_bin
+check("round 7: with HOLDING_DIR written as .../data//.dedupearr-holding, a tidy still leaves the folder another press is about to use (LOW-1)", kept and not d.BIN_SPOTS, (kept, d.BIN_SPOTS))
+d.tidy_holding(spot); check("round 7: and once that press is done, the tidy removes it", not os.path.exists(spot) and os.path.isdir(real_bin), spot)
+# LOW-2: a slow tidy holding the bin's list of folders in use does not keep a finished move's lock for Auditarr or its claim on the file
+p = P["p_bin4"]; real_rename = os.rename; moved = threading.Event(); gate = threading.Event(); ans = {}
+def rename_then_wait(a, b):
+    r = real_rename(a, b)
+    if a == p: moved.set(); gate.wait(20)   # the file is in the bin; the press goes on to let go of what it holds once the gate opens
+    return r
+def press_p():
+    cx = d.db()
+    try: ans["p"] = d.ui_fix(cx, p)
+    finally: cx.close()
+os.rename = rename_then_wait; tp = threading.Thread(target=press_p); tp.start(); moved.wait(20); freed = False
+d.BIN_SPOTS_LOCK.acquire()   # a slow tidy elsewhere (Delete all now over many files on disks spinning up) holds the list from here on
+try:
+    gate.set(); t0 = time.time()
+    while time.time() - t0 < 5 and not freed: freed = p not in d.IN_FLIGHT and not d._LOCKS; time.sleep(0.02)
+finally: d.BIN_SPOTS_LOCK.release(); os.rename = real_rename; tp.join(20)
+check("round 7: a finished move lets go of the lock Auditarr reads and of its claim on the file while a slow tidy still holds the bin's list (LOW-2)", freed, (freed, d.IN_FLIGHT, d._LOCKS))
+check("round 7: and the move itself went through, with nothing left claimed afterwards", ans.get("p", (0,))[0] == 200 and not os.path.exists(p) and not d.BIN_SPOTS and not d.IN_FLIGHT and not d._LOCKS, (ans.get("p"), d.BIN_SPOTS))
+
+# ---------------------------------------------------------------- NEX-1184 (A, with conditions): matching a held file by its size and date
+it = rescan(); check("NEX-1184: the planted rows are old recycle-bin files, each offered its fix", all(it[P[f"n_bin{n}"]]["code"] == "BIN_OLD" and it[P[f"n_bin{n}"]]["fixable"] for n in (1, 2, 3)), [it[P[f"n_bin{n}"]]["code"] for n in (1, 2, 3)])
+KEY = getattr(d, "REMATCHED_KEY", "held_rematched")
+def def_count(cx): return int(d.kv_get(cx, KEY) or 0)
+def rematch_line(): return [h["text"] for h in d.about(c)["health"] if "known again by" in h["text"]]
+# condition 3: every re-match is written in the log with the path and the old and new numbers, and the About tab says how many there were (kept over a restart)
+said_log = []; real_log = d.log; n0 = def_count(c)
+p = P["n_bin1"]; hid, dest = hold("n_bin1"); old_dev, old_ino = os.lstat(dest).st_dev, os.lstat(dest).st_ino; st = renumber(dest)
+d.log = lambda msg, *a, **k: (said_log.append(msg), real_log(msg, *a, **k))[1]
+try: code, obj = d.restore_held(c, hid); code2, obj2 = d.restore_held(c, hid)
+finally: d.log = real_log
+mine = [m for m in said_log if dest in m]
+check("NEX-1184, condition 3: a held file matched again by its size and date is written in the log once, with its path and its old and new disk and file number",
+      code == 200 and len(mine) == 1 and f"{old_dev}/{old_ino}" in mine[0] and f"{st.st_dev}/{st.st_ino}" in mine[0] and "matched again by its size and date" in mine[0], (code, obj, said_log))
+cx = d.db(); n1 = def_count(cx); cx.close()   # a new connection, as after a restart: the count is in the database
+txt = rematch_line()
+check("NEX-1184, condition 3: the About tab says how many held files were matched again this way, and the count is kept in the database over a restart",
+      n1 == n0 + 1 and len(txt) == 1 and txt[0].startswith(f"{n1} file") and "known again by" in txt[0] and txt[0].endswith("."), (n0, n1, txt))
+c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES(?, '0')", (KEY,)); c.commit(); none_said = rematch_line()
+c.execute("INSERT OR REPLACE INTO kv(k,v) VALUES(?, ?)", (KEY, str(n1))); c.commit()
+check("NEX-1184, condition 3: with none matched again, the About tab says nothing about it", none_said == [], none_said)
+p = P["n_bin2"]; hid, dest = hold("n_bin2"); renumber(dest); past_days(hid); d.purge_holding(c); d.purge_holding(c)
+check("NEX-1184, condition 3: a file matched again by the purge is counted too, once", not os.path.exists(dest) and def_count(c) == n1 + 1, (def_count(c), n1, row(hid)))
+# condition 5 (a): a file with the recorded size and date at another place in the bin is not the held file
+p = P["n_bin3"]; hid, dest = hold("n_bin3"); other = os.path.join(os.path.dirname(dest), "Reed.Bay.S01E03.720p.copy.mkv"); shutil.copy2(dest, other); os.remove(dest)
+o_st = os.lstat(other); r0 = row(hid); code, obj = d.restore_held(c, hid)
+check("NEX-1184, condition 5a: a file with the recorded size and date at another place in the bin is not taken by Put back", (o_st.st_size, o_st.st_mtime) == (r0["size"], r0["mtime"])
+      and code == 409 and "no longer in the holding bin" in obj.get("error", "") and os.path.isfile(other) and not os.path.exists(p) and row(hid)["restored"] is None, (code, obj))
+past_days(hid); gone = d.purge_holding(c)
+check("NEX-1184, condition 5a: nor deleted by the purge; that file stays in the bin", os.path.isfile(other) and row(hid)["note"] == "already gone from the bin", (gone, row(hid)))
+os.remove(other)
+# condition 5 (b) is the round 7 check above: "a new file number and another date is not the held file: Put back refuses it and the purge leaves it"
 
 srv.shutdown(); srv.server_close(); c.close(); bad = results.count(False); print(f"\n{len(results) - bad} passed, {bad} failed"); sys.exit(1 if bad else 0)

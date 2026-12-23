@@ -18,7 +18,12 @@ const dom = new JSDOM(html, { runScripts: "dangerously", pretendToBeVisual: true
       posts.push({ url: u, body: opts.body || "", type: String((opts.headers || {})["Content-Type"] || "") });
       if (u.includes("api/scan")) return body({ ok: true, note: "scan started; the page updates itself" });
       if (u.includes("api/fix")) return body({ ok: true, dry_run: true, kind: "remove", steps: ["Ask Deluge to remove the torrent without deleting its files.", "Move the file into the holding bin (nothing is deleted).", "Keep it for 14 days, then delete it, unless you press Undo."], frees: 1, frees_h: "4.2 MB", note: "Dry run: nothing was changed." });
-      if (u.includes("api/purge")) { const h = (data.state.holding || {}).items || []; const n = h.length; h.length = 0; if (data.state.holding) { data.state.holding.bytes = 0; data.state.holding.bytes_h = "0 B"; } return body({ ok: true, done: n, left: 0, note: `Deleted ${n} files from the holding bin for good.` }); }
+      if (u.includes("api/purge")) {   // QA round 7, MEDIUM-1: as the server, only the rows the page sent (the ones it showed) go; no list at all deletes nothing
+        const ids = JSON.parse(opts.body || "{}").ids; if (!Array.isArray(ids)) return body({ error: "this page does not say which files it showed (a page from an older version, or a script), so nothing was deleted; reload the page and press Delete all now again" }, 400);
+        const h = (data.state.holding || {}).items || []; const keep = h.filter(x => !ids.includes(x.id)); const n = h.length - keep.length; h.splice(0, h.length, ...keep);
+        if (data.state.holding) { data.state.holding.bytes = keep.reduce((a, x) => a + (+x.size || 0), 0); data.state.holding.bytes_h = keep.length ? "1 KB" : "0 B"; }
+        return body({ ok: true, done: n, left: 0, note: `Deleted ${n} files from the holding bin for good.` + (keep.length ? ` ${keep.length} not on your page were not deleted. Reload the page to see them.` : "") });
+      }
       if (u.includes("api/restore")) { const id = JSON.parse(opts.body).id; const h = (data.state.holding || {}).items || []; const k = h.findIndex(x => x.id === id); const mg = k >= 0 ? h[k].magnet : ""; if (k >= 0) h.splice(k, 1); return body({ ok: true, note: "Put back in its old place. The next scan judges it again.", ...(mg ? { magnet: mg } : {}) }); }
       if (u.includes("api/setup/test")) return body({ ok: true, note: JSON.parse(opts.body).name + " answered (version 4.0.0)." });
       if (u.includes("api/settings")) return body({ ok: true, note: "Saved. The next scan uses it; press Scan now to see the change." });
@@ -189,8 +194,13 @@ process.on("unhandledRejection", e => errors.push("unhandled: " + String(e && e.
     if (left) {
       const p0 = posts.filter(p => p.url.includes("api/purge")).length; pb.click(); await sleep(30);
       check("the first press of 'Delete all now' only asks to be sure and says it cannot be undone, nothing is posted", posts.filter(p => p.url.includes("api/purge")).length === p0 && /Sure\? This cannot be undone/.test(pb.textContent), pb.textContent);
-      pb.click(); await sleep(150); const sent = posts.filter(p => p.url.includes("api/purge")).pop();
-      check("the second press posts sure=true, the bin empties and the button leaves", !!sent && JSON.parse(sent.body).sure === true && /nothing in the holding bin/.test($("#hold-rows").textContent) && $("#hold-purge-box").hidden, $("#hold-rows").textContent.slice(0, 80));
+      const shown = $$("#hold-rows button[data-restore]").map(b => +b.dataset.restore), said = pb.dataset.ids;   // the list the button was drawn with
+      data.state.holding.items.push({ id: 9099, orig: "/data/torrents/tv/Bot.Late.mkv", title: "Bot Late", size: 1000, size_h: "1 KB", kind: "bin", why: "nothing uses it", when: "2026-11-24T11:00", days_left: 14, note: "" });   // came into the bin after the page loaded: never on the page
+      pb.click(); await sleep(150); const sent = posts.filter(p => p.url.includes("api/purge")).pop(); const ids = sent ? JSON.parse(sent.body).ids : null;
+      check("the second press posts sure=true with the ids of exactly the files the page showed, none that came in since", !!sent && JSON.parse(sent.body).sure === true && Array.isArray(ids) && ids.length === left && ids.every(i => shown.includes(i)) && JSON.stringify(ids) === said && !ids.includes(9099), sent && sent.body);
+      check("the files the page showed leave, the one it never showed stays and the button counts it", $$("#hold-rows button[data-restore]").map(b => +b.dataset.restore).join() === "9099" && $("#hold-purge").textContent.includes("Delete all 1 now"), $("#hold-rows").textContent.slice(0, 80));
+      data.state.holding.items = data.state.holding.items.filter(x => x.id !== 9099); data.state.holding.bytes = 0; data.state.holding.bytes_h = "0 B"; await w.eval("load()"); await sleep(80);
+      check("once it is gone too the bin is empty and the button leaves", /nothing in the holding bin/.test($("#hold-rows").textContent) && $("#hold-purge-box").hidden, $("#hold-rows").textContent.slice(0, 80));
     }
   }
   $("nav button[data-tab=files]").click(); await sleep(20);

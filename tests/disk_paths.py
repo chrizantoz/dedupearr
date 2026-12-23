@@ -25,7 +25,7 @@ def check(name, cond, info=""): results.append(bool(cond)); print(("PASS " if co
 SRC = open(os.path.join(ROOT, "dedupearr.py"), encoding="utf-8").read(); TREE = ast.parse(SRC)
 FUNCS = {n.name: n for n in TREE.body if isinstance(n, ast.FunctionDef)}
 HELPERS = set(next(ast.literal_eval(n.value) for n in TREE.body if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "DISK_HELPERS"))
-ENTRIES = {"ui_fix": {"path"}, "ui_fix_all": {"paths"}, "restore_held": {"hid"}, "ui_purge": {"sure"}}   # POST /api/fix, /api/fix_all, /api/restore, /api/purge
+ENTRIES = {"ui_fix": {"path"}, "ui_fix_all": {"paths"}, "restore_held": {"hid"}, "ui_purge": {"sure", "ids"}}   # POST /api/fix, /api/fix_all, /api/restore, /api/purge
 RECORD_SQL = re.compile(r"\bFROM (file|verdict|held)\b")
 UNRECORDED = {"ask_clients_now", "ask_each", "read_arr_clients"}   # what the download clients and the arrs say right now: never the scan's record
 PURE = {"os.path.join", "os.path.dirname", "os.path.basename", "os.path.normpath", "os.path.splitext", "os.path.relpath", "os.path.abspath", "os.environ.get", "os.getpid", "os.fdopen", "os.sep"}
@@ -208,7 +208,7 @@ for p in todo:
     finally: spying(False)
     odd += [x for x in SEEN if x != ("open", "/proc/self/mountinfo") and not fair(x[1], rec)]
 hid = c.execute("SELECT id FROM held WHERE orig=? AND restored IS NULL", (P["look_dl"],)).fetchone()
-for call in ((lambda: d.restore_held(c, hid["id"])) if hid else None, lambda: d.ui_purge(c, True)):
+for call in ((lambda: d.restore_held(c, hid["id"])) if hid else None, lambda: d.ui_purge(c, True, [h["id"] for h in d.holding(c)["items"]])):
     if not call: continue
     rec = recorded(); SEEN.clear(); spying(True)
     try: codes.append(call()[0])
